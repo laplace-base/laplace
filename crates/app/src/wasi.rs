@@ -11,7 +11,9 @@ use wasmtime_wasi_http::{WasiHttpCtx, WasiHttpCtxView, WasiHttpView};
 
 use self::output::LogOutput;
 use crate::api::http::laplace::lapp::database::{Host as DatabaseHost, Row, Value};
+use crate::api::http::laplace::lapp::front::Host as FrontHost;
 use crate::database::{self, CallDeadline, Database};
+use crate::front::FrontSlot;
 use crate::outgoing::{HttpAccess, HttpHooks};
 
 pub mod output;
@@ -28,6 +30,10 @@ pub struct InstanceContext {
     pub database_path: PathBuf,
     /// The outgoing HTTP the backend may make.
     pub http: HttpAccess,
+    /// The window of the lapp subscribed to the messages of the backend.
+    pub front: FrontSlot,
+    /// Whether the frontend and the backend may talk: the `invoke_back` permission of the front.
+    pub invoke_back: bool,
 }
 
 impl InstanceContext {
@@ -51,6 +57,8 @@ pub struct WasiStates {
     stderr: LogOutput,
     permissions: Vec<BackPermission>,
     database: Database,
+    front: FrontSlot,
+    invoke_back: bool,
     http_ctx: WasiHttpCtx,
     http_hooks: HttpHooks,
     pub deadline: CallDeadline,
@@ -58,7 +66,7 @@ pub struct WasiStates {
 }
 
 impl WasiStates {
-    pub fn new(lapp_name: &str, context: &InstanceContext) -> anyhow::Result<Self> {
+    pub fn new(lapp_name: &str, context: InstanceContext) -> anyhow::Result<Self> {
         // The stdout and stderr of the backend go into the host log.
         let stdout = LogOutput::new(lapp_name, Level::Info);
         let stderr = LogOutput::new(lapp_name, Level::Warn);
@@ -84,10 +92,12 @@ impl WasiStates {
             ctx,
             stdout,
             stderr,
-            permissions: context.permissions.clone(),
-            database: Database::new(context.database_path.clone(), deadline.clone()),
+            permissions: context.permissions,
+            database: Database::new(context.database_path, deadline.clone()),
+            front: context.front,
+            invoke_back: context.invoke_back,
             http_ctx: WasiHttpCtx::new(),
-            http_hooks: HttpHooks::new(context.http.clone()),
+            http_hooks: HttpHooks::new(context.http),
             deadline,
             limits: StoreLimits::default(),
         })
@@ -128,6 +138,15 @@ impl DatabaseHost for WasiStates {
 
     fn query_row(&mut self, sql: String, params: Vec<Value>) -> Result<Option<Row>, String> {
         database::query_row(self.database()?, &sql, params).map_err(|err| err.to_string())
+    }
+}
+
+impl FrontHost for WasiStates {
+    fn send(&mut self, message: Vec<u8>) -> Result<(), String> {
+        if !self.invoke_back {
+            return Err("permission denied: invoke_back".into());
+        }
+        self.front.send(message)
     }
 }
 

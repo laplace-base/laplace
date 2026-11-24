@@ -1281,6 +1281,7 @@ name = "echo-back"
 version = "0.1.0"
 dependencies = [
  "laplace-back-api",
+ "serde_json",
 ]
 
 [[package]]
@@ -1290,6 +1291,7 @@ dependencies = [
  "console_log",
  "hypertext",
  "iconic",
+ "js-sys",
  "laplace-front-api",
  "log",
  "wasm-bindgen",
@@ -2659,6 +2661,7 @@ dependencies = [
 name = "laplace-front-api"
 version = "0.1.0"
 dependencies = [
+ "js-sys",
  "laplace-common-api",
  "serde",
  "serde-wasm-bindgen",

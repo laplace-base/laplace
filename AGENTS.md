@@ -9,8 +9,8 @@ hosts sandboxed applications called **lapps**. Each lapp has two halves:
 
 - **back** — a WASI component (a `cdylib` built for `wasm32-wasip2` by plain `cargo build`) run by
   `wasmtime` inside the host process. It is built for the world `back` of the WIT package `laplace:lapp@0.1.0`
-  (`wit/`), or `back-init`, which adds the optional `lifecycle.init` the host runs on every new
-  instance. The version is in the export names: a back built for another one is refused.
+  (`wit/`), or `back-full`, which adds the optional exports — `lifecycle.init`, which the host runs on
+  every new instance, and `front-handler.on-message`; the SDK always builds on `back-full`. The version is in the export names: a back built for another one is refused.
 - **front** — a `wasm32-unknown-unknown` `wasm-bindgen` module rendering HTML with
   `hypertext` + `wingy-hypertext`, driven client-side by htmx.
 
@@ -30,7 +30,7 @@ lapp's `handler.handle`. The Tauri window *label* is the lapp name — that is h
 | `crates/front-api` | `laplace-front-api` | wasm-side bindings to `window.__TAURI__.core.invoke` |
 | `crates/back-api` | `laplace-back-api` | SDK of lapp backs: `wit_bindgen::generate!` bindings, trait `Lapp` + `export!`, WIT ↔ `http` conversion, `Router` |
 | `examples/echo/{back,front}` | `echo-back`, `echo-front` | Reference lapp |
-| `examples/stress/back` | `stress-back` | Test-only back the host tests drive (loop, out of memory, `init`, output, panic, files, outgoing HTTP via `/fetch?url=…`) |
+| `examples/stress/back` | `stress-back` | Test-only back the host tests drive (loop, out of memory, `init`, output, panic, files, outgoing HTTP via `/fetch?url=…`, push via `/push` and `on_message`) |
 | `examples/todo/{back,front,common}` | `todo-back`, `todo-front`, `todo-common` | Todo lapp (TodoMVC): tasks in the lapp database (`laplace_back_api::database`); the front hands every htmx action to its wasm `router`, which calls the back and renders `#todo` anew; the host tests run the back |
 | `wit/` | — | The WIT package `laplace:lapp` every lapp back is built for; the bindings are generated at compile time (`laplace-back-api`), nothing is committed |
 | `webassets/vendor` | — | Vendored htmx + wingy CSS, deployed as the `vendor` "app" |
@@ -210,7 +210,8 @@ need its own way to unpack the bundle.
   `platform.frontend_assets_root/<name>/`, replaced by builds, unpacking and installs; the user's
   `lapps.config_root/<name>.toml` (decisions: enabled, autoload, granted permissions, data dir) and
   `lapps.data_root/<name>/` (default data dir), which none of those touch. A lapp name is
-  `[a-z0-9-]` (`laplace_settings::lapp::is_valid_name`); `LappsManager::load` silently skips entries
+  a DNS label — `[a-z0-9-]`, no `-` at either end, at most 63 characters
+  (`laplace_settings::lapp::is_valid_name`), so that it can be a subdomain; `LappsManager::load` silently skips entries
   starting with `.` and logs an error for other invalid names.
 - `examples/<name>/manifest.toml` — per-lapp manifest (`LappManifestSettings`): application metadata,
   and under `[required]` the permissions (`front` / `back`), the network access (`network.http.front` /

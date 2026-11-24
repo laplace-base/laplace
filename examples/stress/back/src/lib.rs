@@ -7,13 +7,15 @@
 //! - writes `/<file>` of its data directory on /write/<file>, reads it on /read/<file>
 //! - sends `<method>` (GET by default) to `<url>` on /fetch?url=<url>&method=<method> and tells the status and the body
 //!   of the answer
+//! - pushes `pushed` to its window on /push and tells how it went; sends a message of the window back as `echo:
+//!   <message>`
 
 use std::fs;
 use std::hint::black_box;
 use std::sync::Mutex;
 
 use laplace_back_api::http::{Request, Response};
-use laplace_back_api::{Lapp, api_path, http_client};
+use laplace_back_api::{Lapp, api_path, front, http_client};
 
 /// The `previous_version` the last `init` was given.
 static PREVIOUS_VERSION: Mutex<Option<String>> = Mutex::new(None);
@@ -27,6 +29,14 @@ impl Lapp for Stress {
         }
         *PREVIOUS_VERSION.lock().unwrap() = previous_version;
         Ok(())
+    }
+
+    fn on_message(message: Vec<u8>) {
+        let mut echo = b"echo: ".to_vec();
+        echo.extend(message);
+        if let Err(err) = front::send(&echo) {
+            eprintln!("No echo of the message: {err}");
+        }
     }
 
     fn handle(request: Request<Vec<u8>>) -> Response<Vec<u8>> {
@@ -66,6 +76,10 @@ impl Lapp for Stress {
                 fs::read_to_string(&path["/read".len()..]).unwrap_or_else(|err| format!("error: {err}"))
             },
             Some("/fetch") => fetch(request.uri().query().unwrap_or_default()),
+            Some("/push") => match front::send_text("pushed") {
+                Ok(()) => "ok".into(),
+                Err(err) => format!("error: {err}"),
+            },
             _ => "ok".into(),
         };
 

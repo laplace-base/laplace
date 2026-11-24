@@ -9,7 +9,8 @@ keystore.properties
 
 .env
 /Laplace.toml
-lapps/
+/lapps
+**/assets/data/lapps/
 NOTES.*
 tmp/
 

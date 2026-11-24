@@ -1,6 +1,7 @@
 use wasm_bindgen::JsValue;
 use wasm_bindgen::prelude::wasm_bindgen;
 
+pub mod back;
 pub mod http;
 
 #[wasm_bindgen]

@@ -1,0 +1,14 @@
+package laplace:lapp@0.1.0;
+
+/// The channel to the frontend of the lapp, opened by its window; needs the `invoke_back` permission,
+/// as the requests of the frontend do.
+interface front {
+    /// Sends `message` to the frontend: an HTML fragment in UTF-8 or any bytes. Fails without a
+    /// subscribed window (`no client`); nothing is buffered.
+    send: func(message: list<u8>) -> result<_, string>;
+}
+
+/// Optional: the messages the frontend sends to the backend.
+interface front-handler {
+    on-message: func(message: list<u8>);
+}

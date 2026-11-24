@@ -8,6 +8,7 @@ repository.workspace = true
 description = "The frontend API of the local-first web-application platform"
 
 [dependencies]
+js-sys = { workspace = true }
 laplace-common-api = { workspace = true }
 serde = { workspace = true }
 serde-wasm-bindgen = { workspace = true }

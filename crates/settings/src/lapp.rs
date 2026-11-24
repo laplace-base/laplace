@@ -31,9 +31,17 @@ pub fn is_reserved(name: &str) -> bool {
     is_main(name) || name == VENDOR_NAME
 }
 
-/// Whether `name` can name a lapp: it is a directory and file name, a window label and a host name.
+/// The longest lapp name: the longest DNS label.
+pub const MAX_NAME_LEN: usize = 63;
+
+/// Whether `name` can name a lapp: it is a directory and file name, a window label and a host name,
+/// so it is a DNS label of `a-z`, `0-9` and `-`, at most [`MAX_NAME_LEN`] long, with no `-` at either
+/// end.
 pub fn is_valid_name(name: &str) -> bool {
     !name.is_empty()
+        && name.len() <= MAX_NAME_LEN
+        && !name.starts_with('-')
+        && !name.ends_with('-')
         && name
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
@@ -1225,6 +1233,26 @@ mod tests {
             EffectiveHosts::resolve(&requested, false, &default, &HttpHosts::All),
             EffectiveHosts::List(vec![effective_net("lan", Some(&[80, 8080]), methods(&[Get, Post]))])
         );
+    }
+
+    #[test]
+    fn lapp_names_are_dns_labels() {
+        for valid in ["echo", "todo-list", "a", "x1-2", &"a".repeat(MAX_NAME_LEN)] {
+            assert!(is_valid_name(valid), "{valid}");
+        }
+        for invalid in [
+            "",
+            "-todo",
+            "todo-",
+            "-",
+            "Todo",
+            "to_do",
+            "to.do",
+            "тудý",
+            &"a".repeat(MAX_NAME_LEN + 1),
+        ] {
+            assert!(!is_valid_name(invalid), "{invalid}");
+        }
     }
 
     #[test]

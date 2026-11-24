@@ -988,3 +988,78 @@ fn outgoing_http_user_network_stays_inside_the_manifest_one() {
     let (_fixture, state) = http_fixture("http-net-inside", "[{ network = \"loopback\" }]", user, true);
     assert_eq!(fetch(&state, &url), "200 hello");
 }
+
+/// A subscriber that keeps the messages it gets, as text.
+fn receiver() -> (Arc<Mutex<Vec<String>>>, laplace_app_lib::front::Subscriber) {
+    let received = Arc::new(Mutex::new(Vec::new()));
+    let sink = received.clone();
+    let subscriber = Box::new(move |message: Vec<u8>| {
+        sink.lock().unwrap().push(String::from_utf8(message).unwrap());
+        Ok(())
+    });
+    (received, subscriber)
+}
+
+#[test]
+fn backend_pushes_to_the_subscribed_window() {
+    let fixture = Fixture::new("push");
+    fixture.lapp_with_back("stress", MANIFEST, Some("stress"), None);
+    let state = fixture.state();
+
+    assert_eq!(request(&state, "stress", "push").unwrap(), "error: no client");
+
+    let (received, subscriber) = receiver();
+    state.lapps.subscribe("stress", subscriber).unwrap();
+    assert_eq!(request(&state, "stress", "push").unwrap(), "ok");
+    assert_eq!(*received.lock().unwrap(), ["pushed"]);
+
+    // A new instance pushes to the same window.
+    state.lapps.restart_lapp("stress").unwrap();
+    assert_eq!(request(&state, "stress", "push").unwrap(), "ok");
+    assert_eq!(received.lock().unwrap().len(), 2);
+}
+
+#[test]
+fn window_message_reaches_the_backend_and_its_answer_the_window() {
+    let fixture = Fixture::new("push-message");
+    fixture.lapp_with_back("stress", MANIFEST, Some("stress"), None);
+    let state = fixture.state();
+
+    let (received, subscriber) = receiver();
+    state.lapps.subscribe("stress", subscriber).unwrap();
+    state.lapps.send_to_back("stress", b"hi").unwrap();
+    assert_eq!(*received.lock().unwrap(), ["echo: hi"]);
+}
+
+#[test]
+fn gone_window_is_unsubscribed() {
+    let fixture = Fixture::new("push-gone");
+    fixture.lapp_with_back("stress", MANIFEST, Some("stress"), None);
+    let state = fixture.state();
+
+    state
+        .lapps
+        .subscribe("stress", Box::new(|_| Err("closed".into())))
+        .unwrap();
+    let answer = request(&state, "stress", "push").unwrap();
+    assert!(answer.contains("the client is gone: closed"), "{answer}");
+    assert_eq!(request(&state, "stress", "push").unwrap(), "error: no client");
+}
+
+#[test]
+fn channel_needs_invoke_back() {
+    let fixture = Fixture::new("push-denied");
+    let manifest = "[application]\ntitle = \"Test\"\n";
+    fixture.lapp_with_back("stress", manifest, Some("stress"), None);
+    let state = fixture.state();
+
+    let (_received, subscriber) = receiver();
+    assert!(matches!(
+        state.lapps.subscribe("stress", subscriber),
+        Err(LappError::PermissionDenied { .. })
+    ));
+    assert!(matches!(
+        state.lapps.send_to_back("stress", b"hi"),
+        Err(LappError::PermissionDenied { .. })
+    ));
+}

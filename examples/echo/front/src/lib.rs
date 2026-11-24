@@ -1,6 +1,7 @@
 use hypertext::prelude::{GlobalAttributes, hypertext_elements};
 use hypertext::{Renderable, RenderableExt, rsx};
 use iconic::fontawesome;
+use laplace_front_api::back;
 use laplace_front_api::http::{Request, handle_http};
 use wasm_bindgen::prelude::wasm_bindgen;
 use wasm_dom::{self as dom, UnwrapThrowExt};
@@ -21,6 +22,24 @@ use wingy_hypertext_web::init_page_element;
 pub fn init() {
     console_log::init_with_level(log::Level::Debug).expect_throw("could not initialize logger");
     init_page_element();
+}
+
+/// Subscribes the window to the messages of the back; `on_message` gets every one as an `Uint8Array`.
+#[wasm_bindgen]
+pub async fn subscribe(on_message: js_sys::Function) -> Result<(), String> {
+    back::subscribe(move |message| {
+        if let Err(err) = on_message.call1(&wasm_bindgen::JsValue::NULL, &message) {
+            log::error!("Failed to take a pushed message: {err:?}");
+        }
+    })
+    .await
+    .map_err(|err| err.to_string())
+}
+
+/// Sends `message` to the back; its answer comes pushed, not as a response.
+#[wasm_bindgen]
+pub async fn send(message: Vec<u8>) -> Result<(), String> {
+    back::send(&message).await.map_err(|err| err.to_string())
 }
 
 #[wasm_bindgen]
@@ -73,6 +92,13 @@ fn main_section() -> impl Renderable {
                 </Button>
             </div>
             <div id = "responses-list" class = STACK>
+            </div>
+            // The `back-channel` extension sends the form to the back and swaps in what it pushes.
+            <form class=CLUSTER data-back-channel-send>
+                <Input name="message" placeholder="Message to the back" />
+                <Button>"Send to back"</Button>
+            </form>
+            <div id = "pushes" class = STACK data-back-channel-connect>
             </div>
         </div>
     }

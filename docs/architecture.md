@@ -48,7 +48,7 @@ Laplace — платформа local-first веб-приложений. Поль
 | `laplace-front-api` | Обёртка над `window.__TAURI__.core.invoke` для wasm-фронтов (`handle_http`, `invoke`) |
 | `laplace-front` | Лаунчер — UI самой платформы, лапп с именем `laplace` без back-части |
 | `examples/echo/{back,front}` | Эталонный лапп |
-| `wit/` | WIT-пакет `laplace:lapp@0.1.0`: `types`, `handler`, `lifecycle`, миры `back`/`back-init` (`worlds.wit`) |
+| `wit/` | WIT-пакет `laplace:lapp@0.1.0`: `types`, `handler`, `lifecycle`, `database`, `front`, `front-handler`, миры `back`/`back-full` (`worlds.wit`) |
 | `webassets/vendor` | htmx, расширение `client-router`, стили wingy; раздаётся как псевдо-лапп `vendor` |
 
 ### Лапп = front + back
@@ -59,7 +59,7 @@ Laplace — платформа local-first веб-приложений. Поль
 - **back** — WASI-компонент (`cdylib` под `wasm32-wasip2`, обычный `cargo build`), исполняемый
   `wasmtime` внутри процесса хоста. Экспортирует `laplace:lapp/handler@0.1.0.handle(request) -> response`.
   Пишется на SDK `laplace-back-api` (`crates/back-api`): привязки `wit_bindgen::generate!` к миру
-  `back-init` внутри SDK, трейт `Lapp` (`handle` на типах `http`, `init` с пустой реализацией),
+  `back-full` внутри SDK, трейт `Lapp` (`handle` на типах `http`, `init` и `on_message` с пустой реализацией),
   макрос `export!`, конверсия WIT ↔ `http` по правилам хоста и `Router` по методу и пути относительно
   `/<name>/api` (`404`/`405`, fallback). Back на SDK всегда экспортирует `lifecycle`; мир `back` —
   для back-ов без SDK. Обёртки над импортами этапов 3–5 тоже идут в SDK.
@@ -194,7 +194,7 @@ lapps/data/<name>/                  каталог данных лаппа по 
 `data_root/<name>/`; пользователь может указать другой, а манифест — нет. Каталогов по версиям нет:
 у имени один каталог в каждом корне.
 
-Имя лаппа — `[a-z0-9-]`: оно одновременно имя каталога и файла, метка окна и (позже) хост origin.
+Имя лаппа — метка DNS: `[a-z0-9-]`, без `-` в начале и в конце, не длиннее 63 символов (`is_valid_name`): оно одновременно имя каталога и файла, метка окна и хост origin — сейчас в схеме `lapp-<name>`, в будущем серверном режиме поддомен `<name>.<домен лаппов>`.
 Каталоги, имя которых начинается с `.`, служебные (замена при обновлении) и пропускаются молча.
 
 На Android корни автора упакованы в APK как assets и распаковываются в каталог данных, корни
@@ -289,8 +289,34 @@ methods = [...] }`, без `ports` — любой порт. `lan` — частн
 `NotPermitted`), с `file_write` — `FsPerms::ReadWrite`; записи без чтения в `wasmtime-wasi` нет. Выйти
 за каталог (`..`, симлинк наружу) не даёт сам `wasmtime-wasi`.
 
+### Канал front ↔ back
+
+Замена WebSocket старой реализации (`crates/app/src/front.rs`, `api/channel.rs`). Окно лаппа
+подписывается командой `subscribe` с `tauri::ipc::Channel` — события Tauri не годятся: подписка на них —
+команда плагина `core:event`, без capabilities запрещённая, а доставка по `Channel` из проверки ACL
+исключена. Подписчик один на лапп (`FrontSlot` в `Lapp`, общий с инстансами), повторная подписка
+перезагруженного окна заменяет прежнюю, ошибка доставки (окно закрыто) снимает подписчика. Back
+отправляет импортом `laplace:lapp/front.send(bytes)`: без подписчика — `no client`, без буферизации.
+Окно отправляет back-у командой `send_to_back`, которая вызывает необязательный экспорт
+`front-handler.on-message` под блокировкой инстанса, дедлайном и лимитом памяти; без экспорта —
+`LappError::NoMessageHandler`. Право — `invoke_back`, как у `handle_http`: канал своих фронта и back-а
+наружу ничего не открывает; `subscribe` и `send_to_back` проверяют его как `handle_http`, `client.send`
+— в функции хоста. Back пишет в окно только во время своего вызова (`handle`, `init`, `on-message`, на
+этапе 5 — входящие P2P-сообщения): сам, по таймеру, он не просыпается. Сообщения — байты, обычно
+HTML-фрагменты в UTF-8. SDK — `laplace_back_api::front::{send, send_text}`, `Lapp::on_message`;
+фронтовое API — `laplace_front_api::back::{subscribe, send, send_text}`; htmx-расширение
+`back-channel` (`webassets/vendor/htmx/back-channel.ext.js`, `define_back_channel_ext(htmx, subscribe,
+send)`, под `hx-ext="back-channel"`), как htmx-ws: элемент с `back-channel-connect` (или `data-…`)
+подписывает окно — один раз — и присланные элементы с `hx-swap-oob` вставляются по `id`; элемент с
+`back-channel-send` отправляет back-у JSON-объект значений своей формы (форма — по `submit`, другой
+элемент — по `click`) вместо запроса. Пример — push-демо echo («Send to back»). Имена — по адресату,
+в терминах `front`/`back` проекта: back пишет в `front`, фронт — в `back`; «client» здесь — только
+подписанное окно.
+
 Back может экспортировать необязательный `laplace:lapp/lifecycle@0.1.0.init(previous-version)` —
-для этого он собирается на мире `back-init`, остальные остаются на `back`. Хост находит экспорт
+для этого он собирается на мире `back-full` (все необязательные экспорты: `lifecycle` и
+`front-handler`; SDK собирает на нём каждый back и экспортирует пустые, если лапп своих не задал),
+остальные остаются на `back`. Хост находит экспорт
 при компиляции и вызывает `init` на каждом новом инстансе до первого запроса, под тем же дедлайном и
 лимитом памяти, поэтому `init` должен быть идемпотентным. `previous-version` — `application.version`
 из решений пользователя, если она не пустая и не равна версии манифеста; после успешного запуска (с

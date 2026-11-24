@@ -7,13 +7,16 @@ package laplace:lapp@0.1.0;
 /// code calls.
 world back {
     import database;
+    import front;
 
     export types;
     export handler;
 }
 
-/// A backend with the optional `lifecycle.init`.
-world back-init {
+/// A backend with every optional export: `lifecycle.init` and `front-handler.on-message`. The SDK
+/// builds every backend on it and exports the empty ones the lapp does not define.
+world back-full {
     include back;
     export lifecycle;
+    export front-handler;
 }

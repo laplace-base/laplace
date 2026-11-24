@@ -22,6 +22,7 @@ pub use self::router::{Handler, Router, api_path};
 
 pub mod convert;
 pub mod database;
+pub mod front;
 pub mod http_client;
 pub mod router;
 
@@ -29,7 +30,7 @@ pub mod router;
 pub mod bindings {
     wit_bindgen::generate!({
         path: "../../wit",
-        world: "back-init",
+        world: "back-full",
         pub_export_macro: true,
         export_macro_name: "export_bindings",
         default_bindings_module: "laplace_back_api::bindings",
@@ -46,6 +47,10 @@ pub trait Lapp {
     fn init(_previous_version: Option<String>) -> Result<(), String> {
         Ok(())
     }
+
+    /// Takes a message the frontend has sent (`send_to_back`); answers, if any, go through
+    /// [`front::send`].
+    fn on_message(_message: Vec<u8>) {}
 }
 
 /// Exports the lapp backend `$lapp`, a type implementing [`Lapp`].
@@ -68,6 +73,12 @@ macro_rules! export {
         impl $crate::bindings::exports::laplace::lapp::lifecycle::Guest for __LaplaceBack {
             fn init(previous_version: Option<String>) -> Result<(), String> {
                 <$lapp as $crate::Lapp>::init(previous_version)
+            }
+        }
+
+        impl $crate::bindings::exports::laplace::lapp::front_handler::Guest for __LaplaceBack {
+            fn on_message(message: Vec<u8>) {
+                <$lapp as $crate::Lapp>::on_message(message)
             }
         }
 

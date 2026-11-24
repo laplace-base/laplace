@@ -13,6 +13,7 @@ pub mod api;
 pub mod assets;
 pub mod csp;
 pub mod database;
+pub mod front;
 pub mod lapps;
 pub mod logging;
 pub mod outgoing;
@@ -117,6 +118,8 @@ fn start(lang: String, lapps: LappsManager, assets: FsStoredAssets) {
             api::laplace::update_lapp,
             api::laplace::open_lapp,
             api::http::handle_http,
+            api::channel::subscribe,
+            api::channel::send_to_back,
         ])
         .run(context)
         .expect("error while running tauri application");
