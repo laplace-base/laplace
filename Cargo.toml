@@ -4,7 +4,7 @@ members = [
     "crates/*",
     "examples/echo/back",
     "examples/echo/front",
-    "examples/stress/back",
+    "examples/probe/back",
     "examples/todo/back",
     "examples/todo/front",
     "examples/todo/common",

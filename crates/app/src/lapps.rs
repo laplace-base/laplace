@@ -245,7 +245,7 @@ impl Lapp {
             let init = export(LIFECYCLE_INTERFACE, "init");
             let on_message = export(FRONT_HANDLER_INTERFACE, "on-message");
             let pre = BackPre::new(linker.instantiate_pre(&component)?).context("Failed to link the back world")?;
-            
+
             *compiled = Some(Compiled { pre, init, on_message });
         }
 

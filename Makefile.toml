@@ -343,8 +343,8 @@ dependencies = ["fmt-check"]
 env = { APP_NAME = "echo" }
 run_task = "back"
 
-[tasks.back-stress]
-env = { APP_NAME = "stress" }
+[tasks.back-probe]
+env = { APP_NAME = "probe" }
 run_task = "back"
 
 [tasks.back-todo]
@@ -353,7 +353,7 @@ run_task = "back"
 
 [tasks.test-backs]
 description = "Build and deploy the lapp backends the host tests load"
-dependencies = ["back-echo", "back-stress", "back-todo"]
+dependencies = ["back-echo", "back-probe", "back-todo"]
 
 [tasks.test]
 toolchain = "stable"

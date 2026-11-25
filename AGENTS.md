@@ -30,7 +30,7 @@ lapp's `handler.handle`. The Tauri window *label* is the lapp name — that is h
 | `crates/front-api` | `laplace-front-api` | wasm-side bindings to `window.__TAURI__.core.invoke` |
 | `crates/back-api` | `laplace-back-api` | SDK of lapp backs: `wit_bindgen::generate!` bindings, trait `Lapp` + `export!`, WIT ↔ `http` conversion, `Router` |
 | `examples/echo/{back,front}` | `echo-back`, `echo-front` | Reference lapp |
-| `examples/stress/back` | `stress-back` | Test-only back the host tests drive (loop, out of memory, `init`, output, panic, files, outgoing HTTP via `/fetch?url=…`, push via `/push` and `on_message`) |
+| `examples/probe/back` | `probe-back` | Test-only back the host tests drive (loop, out of memory, `init`, output, panic, files, outgoing HTTP via `/fetch?url=…`, push via `/push` and `on_message`) |
 | `examples/todo/{back,front,common}` | `todo-back`, `todo-front`, `todo-common` | Todo lapp (TodoMVC): tasks in the lapp database (`laplace_back_api::database`); the front hands every htmx action to its wasm `router`, which calls the back and renders `#todo` anew; the host tests run the back |
 | `wit/` | — | The WIT package `laplace:lapp` every lapp back is built for; the bindings are generated at compile time (`laplace-back-api`), nothing is committed |
 | `webassets/vendor` | — | Vendored htmx + wingy CSS, deployed as the `vendor` "app" |
@@ -84,7 +84,7 @@ Host tests live in `crates/app/tests/` and run real lapp backends through
 `laplace_app_lib::api::http::process_http` — the `handle_http` path without Tauri. `tests/lapps.rs`
 builds temporary lapp roots (`Fixture`) with the manifests and user settings a test needs and the
 built echo component copied in as each lapp's backend (`Fixture::lapp_with_back` picks another one:
-`examples/stress` loops on `/loop` and runs out of memory on `/alloc`), so `cargo make test` first
+`examples/probe` loops on `/loop` and runs out of memory on `/alloc`), so `cargo make test` first
 builds and deploys the components (`test-backs`); a new backend a test needs goes there too. Plain `cargo test` fails on
 a missing component.
 

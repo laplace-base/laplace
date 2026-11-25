@@ -50,7 +50,7 @@ struct SendArgs<'a> {
 pub async fn send(message: &[u8]) -> Result<(), Error> {
     let args = serde_wasm_bindgen::to_value(&SendArgs { message })?;
     try_invoke("send_to_back", args).await?;
-    
+
     Ok(())
 }
 

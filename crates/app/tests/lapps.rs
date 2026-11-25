@@ -375,18 +375,18 @@ fn request(state: &State, lapp_name: &str, path: &str) -> Result<String, HttpErr
 fn endless_call_is_interrupted_and_the_lapp_recovers() {
     let fixture = Fixture::new("deadline");
     fixture
-        .lapp_with_back("stress", MANIFEST, Some("stress"), None)
+        .lapp_with_back("probe", MANIFEST, Some("probe"), None)
         .lapp("echo", MANIFEST, true, None);
     let state = Arc::new(fixture.state());
 
     // Compiled beforehand, so that only the call itself is timed.
-    assert_eq!(request(&state, "stress", "ok").unwrap(), "ok");
+    assert_eq!(request(&state, "probe", "ok").unwrap(), "ok");
 
     let looping = {
         let state = state.clone();
         thread::spawn(move || {
             let started = Instant::now();
-            (request(&state, "stress", "loop"), started.elapsed())
+            (request(&state, "probe", "loop"), started.elapsed())
         })
     };
 
@@ -395,28 +395,28 @@ fn endless_call_is_interrupted_and_the_lapp_recovers() {
 
     let (result, elapsed) = looping.join().unwrap();
     assert!(
-        matches!(result, Err(HttpError::Lapp(LappError::Timeout { ref name, timeout_ms: 500 })) if name == "stress"),
+        matches!(result, Err(HttpError::Lapp(LappError::Timeout { ref name, timeout_ms: 500 })) if name == "probe"),
         "{result:?}"
     );
     assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
-    assert!(!state.lapps.is_running("stress"));
+    assert!(!state.lapps.is_running("probe"));
 
-    assert_eq!(request(&state, "stress", "ok").unwrap(), "ok");
+    assert_eq!(request(&state, "probe", "ok").unwrap(), "ok");
 }
 
 #[test]
 fn memory_beyond_the_limit_fails_the_call_only() {
     let fixture = Fixture::new("memory");
-    fixture.lapp_with_back("stress", MANIFEST, Some("stress"), None);
+    fixture.lapp_with_back("probe", MANIFEST, Some("probe"), None);
     let state = fixture.state();
 
     assert!(matches!(
-        request(&state, "stress", "alloc"),
+        request(&state, "probe", "alloc"),
         Err(HttpError::Lapp(LappError::Handle { .. }))
     ));
-    assert!(!state.lapps.is_running("stress"));
+    assert!(!state.lapps.is_running("probe"));
 
-    assert_eq!(request(&state, "stress", "ok").unwrap(), "ok");
+    assert_eq!(request(&state, "probe", "ok").unwrap(), "ok");
 }
 
 const VERSIONED_MANIFEST: &str = r#"
@@ -441,49 +441,49 @@ fn user_version(fixture: &Fixture, state: &State, name: &str) -> String {
 fn init_gets_the_previous_version_once() {
     let fixture = Fixture::new("init-upgrade");
     fixture.lapp_with_back(
-        "stress",
+        "probe",
         VERSIONED_MANIFEST,
-        Some("stress"),
+        Some("probe"),
         Some("[application]\nversion = \"0.1.0\"\n\n[allowed.permissions]\nfront = [\"invoke_back\"]\n"),
     );
     let state = fixture.state();
 
-    assert_eq!(request(&state, "stress", "previous").unwrap(), "0.1.0");
-    assert_eq!(user_version(&fixture, &state, "stress"), "0.2.0");
+    assert_eq!(request(&state, "probe", "previous").unwrap(), "0.1.0");
+    assert_eq!(user_version(&fixture, &state, "probe"), "0.2.0");
 
-    state.lapps.restart_lapp("stress").unwrap();
-    assert_eq!(request(&state, "stress", "previous").unwrap(), "none");
+    state.lapps.restart_lapp("probe").unwrap();
+    assert_eq!(request(&state, "probe", "previous").unwrap(), "none");
 }
 
 #[test]
 fn init_of_a_new_lapp_gets_no_version() {
     let fixture = Fixture::new("init-new");
-    fixture.lapp_with_back("stress", VERSIONED_MANIFEST, Some("stress"), None);
+    fixture.lapp_with_back("probe", VERSIONED_MANIFEST, Some("probe"), None);
     let state = fixture.state();
 
-    assert_eq!(request(&state, "stress", "previous").unwrap(), "none");
-    assert_eq!(user_version(&fixture, &state, "stress"), "0.2.0");
+    assert_eq!(request(&state, "probe", "previous").unwrap(), "none");
+    assert_eq!(user_version(&fixture, &state, "probe"), "0.2.0");
 }
 
 #[test]
 fn failed_init_keeps_the_lapp_stopped_and_the_version() {
     let fixture = Fixture::new("init-fail");
     fixture.lapp_with_back(
-        "stress",
+        "probe",
         VERSIONED_MANIFEST,
-        Some("stress"),
+        Some("probe"),
         Some("[application]\nversion = \"fail\"\n\n[allowed.permissions]\nfront = [\"invoke_back\"]\n"),
     );
     let state = fixture.state();
 
-    let result = request(&state, "stress", "previous");
+    let result = request(&state, "probe", "previous");
     assert!(
         matches!(&result, Err(HttpError::Lapp(LappError::Init { name, message }))
-            if name == "stress" && message == "init is told to fail"),
+            if name == "probe" && message == "init is told to fail"),
         "{result:?}"
     );
-    assert!(!state.lapps.is_running("stress"));
-    assert_eq!(user_version(&fixture, &state, "stress"), "fail");
+    assert!(!state.lapps.is_running("probe"));
+    assert_eq!(user_version(&fixture, &state, "probe"), "fail");
 }
 
 /// The log records of the test process, caught instead of being written.
@@ -529,15 +529,15 @@ fn logged_by(target: &str, text: &str) -> Vec<(log::Level, String)> {
 fn backend_output_goes_to_the_log_line_by_line() {
     logged();
     let fixture = Fixture::new("output");
-    fixture.lapp_with_back("stress", MANIFEST, Some("stress"), None);
+    fixture.lapp_with_back("probe", MANIFEST, Some("probe"), None);
     let state = fixture.state();
 
-    assert_eq!(request(&state, "stress", "print").unwrap(), "ok");
+    assert_eq!(request(&state, "probe", "print").unwrap(), "ok");
 
-    assert_eq!(logged_by("lapp::stress", "stress std"), [
-        (log::Level::Info, "stress stdout line".to_owned()),
-        (log::Level::Warn, "stress stderr line".to_owned()),
-        (log::Level::Warn, "stress stderr tail".to_owned()),
+    assert_eq!(logged_by("lapp::probe", "probe std"), [
+        (log::Level::Info, "probe stdout line".to_owned()),
+        (log::Level::Warn, "probe stderr line".to_owned()),
+        (log::Level::Warn, "probe stderr tail".to_owned()),
     ]);
 }
 
@@ -545,12 +545,12 @@ fn backend_output_goes_to_the_log_line_by_line() {
 fn backend_panic_message_goes_to_the_log() {
     logged();
     let fixture = Fixture::new("panic");
-    fixture.lapp_with_back("stress", MANIFEST, Some("stress"), None);
+    fixture.lapp_with_back("probe", MANIFEST, Some("probe"), None);
     let state = fixture.state();
 
-    assert!(request(&state, "stress", "panic").is_err());
+    assert!(request(&state, "probe", "panic").is_err());
 
-    let records = logged_by("lapp::stress", "stress is told to panic");
+    let records = logged_by("lapp::probe", "probe is told to panic");
     assert!(matches!(records.as_slice(), [(log::Level::Warn, _), ..]), "{records:?}");
 }
 
@@ -597,9 +597,9 @@ fn files_user_config(back_permissions: &[&str], data_dir: Option<&str>) -> Strin
 fn files_fixture(test: &str, back_permissions: &[&str], data_dir: Option<&str>) -> (Fixture, State) {
     let fixture = Fixture::new(test);
     fixture.lapp_with_back(
-        "stress",
+        "probe",
         FILES_MANIFEST,
-        Some("stress"),
+        Some("probe"),
         Some(&files_user_config(back_permissions, data_dir)),
     );
     let state = fixture.state();
@@ -610,30 +610,22 @@ fn files_fixture(test: &str, back_permissions: &[&str], data_dir: Option<&str>) 
 fn backend_without_file_permissions_has_no_files() {
     let (fixture, state) = files_fixture("files-none", &[], None);
 
-    assert!(
-        request(&state, "stress", "write/note.txt")
-            .unwrap()
-            .starts_with("error")
-    );
-    assert!(request(&state, "stress", "read/note.txt").unwrap().starts_with("error"));
-    assert!(!fixture.settings().data_root.join("stress").exists());
+    assert!(request(&state, "probe", "write/note.txt").unwrap().starts_with("error"));
+    assert!(request(&state, "probe", "read/note.txt").unwrap().starts_with("error"));
+    assert!(!fixture.settings().data_root.join("probe").exists());
 }
 
 #[test]
 fn file_read_reads_but_does_not_write() {
     let (fixture, state) = files_fixture("files-read", &["file_read"], None);
-    let data_dir = fixture.settings().data_root.join("stress");
+    let data_dir = fixture.settings().data_root.join("probe");
 
     fs::create_dir_all(&data_dir).unwrap();
     fs::write(data_dir.join("note.txt"), "prepared").unwrap();
 
-    assert_eq!(request(&state, "stress", "read/note.txt").unwrap(), "prepared");
-    assert!(request(&state, "stress", "write/new.txt").unwrap().starts_with("error"));
-    assert!(
-        request(&state, "stress", "write/note.txt")
-            .unwrap()
-            .starts_with("error")
-    );
+    assert_eq!(request(&state, "probe", "read/note.txt").unwrap(), "prepared");
+    assert!(request(&state, "probe", "write/new.txt").unwrap().starts_with("error"));
+    assert!(request(&state, "probe", "write/note.txt").unwrap().starts_with("error"));
     assert!(!data_dir.join("new.txt").exists());
     assert_eq!(fs::read_to_string(data_dir.join("note.txt")).unwrap(), "prepared");
 }
@@ -642,11 +634,11 @@ fn file_read_reads_but_does_not_write() {
 fn file_write_writes_into_the_data_directory() {
     let (fixture, state) = files_fixture("files-write", &["file_write"], None);
 
-    assert_eq!(request(&state, "stress", "write/note.txt").unwrap(), "ok");
-    assert_eq!(request(&state, "stress", "read/note.txt").unwrap(), "written by stress");
+    assert_eq!(request(&state, "probe", "write/note.txt").unwrap(), "ok");
+    assert_eq!(request(&state, "probe", "read/note.txt").unwrap(), "written by probe");
     assert_eq!(
-        fs::read_to_string(fixture.settings().data_root.join("stress/note.txt")).unwrap(),
-        "written by stress"
+        fs::read_to_string(fixture.settings().data_root.join("probe/note.txt")).unwrap(),
+        "written by probe"
     );
 }
 
@@ -657,9 +649,9 @@ fn user_data_dir_moves_the_files() {
 
     let (fixture, state) = files_fixture("files-own", &["file_write"], Some(own.to_str().unwrap()));
 
-    assert_eq!(request(&state, "stress", "write/note.txt").unwrap(), "ok");
-    assert_eq!(fs::read_to_string(own.join("note.txt")).unwrap(), "written by stress");
-    assert!(!fixture.settings().data_root.join("stress").exists());
+    assert_eq!(request(&state, "probe", "write/note.txt").unwrap(), "ok");
+    assert_eq!(fs::read_to_string(own.join("note.txt")).unwrap(), "written by probe");
+    assert!(!fixture.settings().data_root.join("probe").exists());
 
     fs::remove_dir_all(&own).ok();
 }
@@ -673,12 +665,12 @@ fn backend_does_not_leave_its_data_directory() {
     fs::write(data_root.join("outside.txt"), "outside").unwrap();
 
     assert!(
-        request(&state, "stress", "read/../outside.txt")
+        request(&state, "probe", "read/../outside.txt")
             .unwrap()
             .starts_with("error")
     );
     assert!(
-        request(&state, "stress", "write/../escaped.txt")
+        request(&state, "probe", "write/../escaped.txt")
             .unwrap()
             .starts_with("error")
     );
@@ -693,11 +685,11 @@ fn symlink_out_of_the_data_directory_is_not_followed() {
     let (fixture, state) = files_fixture("files-symlink", &["file_read"], None);
     let data_root = fixture.settings().data_root;
 
-    fs::create_dir_all(data_root.join("stress")).unwrap();
+    fs::create_dir_all(data_root.join("probe")).unwrap();
     fs::write(data_root.join("outside.txt"), "outside").unwrap();
-    os::unix::fs::symlink(data_root.join("outside.txt"), data_root.join("stress/link.txt")).unwrap();
+    os::unix::fs::symlink(data_root.join("outside.txt"), data_root.join("probe/link.txt")).unwrap();
 
-    let read = request(&state, "stress", "read/link.txt").unwrap();
+    let read = request(&state, "probe", "read/link.txt").unwrap();
     assert!(read.starts_with("error"), "{read}");
 }
 
@@ -869,13 +861,13 @@ fn http_fixture(test: &str, required_hosts: &str, allowed_hosts: &str, permitted
     );
 
     let fixture = Fixture::new(test);
-    fixture.lapp_with_back("stress", &manifest, Some("stress"), Some(&user_config));
+    fixture.lapp_with_back("probe", &manifest, Some("probe"), Some(&user_config));
     let state = fixture.state();
     (fixture, state)
 }
 
 fn fetch(state: &State, query: &str) -> String {
-    request(state, "stress", &format!("fetch?{query}")).unwrap()
+    request(state, "probe", &format!("fetch?{query}")).unwrap()
 }
 
 #[test]
@@ -924,14 +916,14 @@ fn outgoing_http_times_out_and_the_back_goes_on() {
     let port = http_server(false);
     let host = format!("[\"127.0.0.1:{port}\"]");
     let (_fixture, state) = http_fixture("http-timeout", &host, &host, true);
-    assert_eq!(request(&state, "stress", "ok").unwrap(), "ok");
+    assert_eq!(request(&state, "probe", "ok").unwrap(), "ok");
 
     let started = Instant::now();
     let answer = fetch(&state, &format!("url=http://127.0.0.1:{port}/"));
     assert!(answer.starts_with("error"), "{answer}");
     assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
 
-    assert_eq!(request(&state, "stress", "ok").unwrap(), "ok");
+    assert_eq!(request(&state, "probe", "ok").unwrap(), "ok");
 }
 
 #[test]
@@ -1003,63 +995,63 @@ fn receiver() -> (Arc<Mutex<Vec<String>>>, laplace_app_lib::front::Subscriber) {
 #[test]
 fn backend_pushes_to_the_subscribed_window() {
     let fixture = Fixture::new("push");
-    fixture.lapp_with_back("stress", MANIFEST, Some("stress"), None);
+    fixture.lapp_with_back("probe", MANIFEST, Some("probe"), None);
     let state = fixture.state();
 
-    assert_eq!(request(&state, "stress", "push").unwrap(), "error: no client");
+    assert_eq!(request(&state, "probe", "push").unwrap(), "error: no client");
 
     let (received, subscriber) = receiver();
-    state.lapps.subscribe("stress", subscriber).unwrap();
-    assert_eq!(request(&state, "stress", "push").unwrap(), "ok");
+    state.lapps.subscribe("probe", subscriber).unwrap();
+    assert_eq!(request(&state, "probe", "push").unwrap(), "ok");
     assert_eq!(*received.lock().unwrap(), ["pushed"]);
 
     // A new instance pushes to the same window.
-    state.lapps.restart_lapp("stress").unwrap();
-    assert_eq!(request(&state, "stress", "push").unwrap(), "ok");
+    state.lapps.restart_lapp("probe").unwrap();
+    assert_eq!(request(&state, "probe", "push").unwrap(), "ok");
     assert_eq!(received.lock().unwrap().len(), 2);
 }
 
 #[test]
 fn window_message_reaches_the_backend_and_its_answer_the_window() {
     let fixture = Fixture::new("push-message");
-    fixture.lapp_with_back("stress", MANIFEST, Some("stress"), None);
+    fixture.lapp_with_back("probe", MANIFEST, Some("probe"), None);
     let state = fixture.state();
 
     let (received, subscriber) = receiver();
-    state.lapps.subscribe("stress", subscriber).unwrap();
-    state.lapps.send_to_back("stress", b"hi").unwrap();
+    state.lapps.subscribe("probe", subscriber).unwrap();
+    state.lapps.send_to_back("probe", b"hi").unwrap();
     assert_eq!(*received.lock().unwrap(), ["echo: hi"]);
 }
 
 #[test]
 fn gone_window_is_unsubscribed() {
     let fixture = Fixture::new("push-gone");
-    fixture.lapp_with_back("stress", MANIFEST, Some("stress"), None);
+    fixture.lapp_with_back("probe", MANIFEST, Some("probe"), None);
     let state = fixture.state();
 
     state
         .lapps
-        .subscribe("stress", Box::new(|_| Err("closed".into())))
+        .subscribe("probe", Box::new(|_| Err("closed".into())))
         .unwrap();
-    let answer = request(&state, "stress", "push").unwrap();
+    let answer = request(&state, "probe", "push").unwrap();
     assert!(answer.contains("the client is gone: closed"), "{answer}");
-    assert_eq!(request(&state, "stress", "push").unwrap(), "error: no client");
+    assert_eq!(request(&state, "probe", "push").unwrap(), "error: no client");
 }
 
 #[test]
 fn channel_needs_invoke_back() {
     let fixture = Fixture::new("push-denied");
     let manifest = "[application]\ntitle = \"Test\"\n";
-    fixture.lapp_with_back("stress", manifest, Some("stress"), None);
+    fixture.lapp_with_back("probe", manifest, Some("probe"), None);
     let state = fixture.state();
 
     let (_received, subscriber) = receiver();
     assert!(matches!(
-        state.lapps.subscribe("stress", subscriber),
+        state.lapps.subscribe("probe", subscriber),
         Err(LappError::PermissionDenied { .. })
     ));
     assert!(matches!(
-        state.lapps.send_to_back("stress", b"hi"),
+        state.lapps.send_to_back("probe", b"hi"),
         Err(LappError::PermissionDenied { .. })
     ));
 }

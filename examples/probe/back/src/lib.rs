@@ -20,9 +20,9 @@ use laplace_back_api::{Lapp, api_path, front, http_client};
 /// The `previous_version` the last `init` was given.
 static PREVIOUS_VERSION: Mutex<Option<String>> = Mutex::new(None);
 
-struct Stress;
+struct Probe;
 
-impl Lapp for Stress {
+impl Lapp for Probe {
     fn init(previous_version: Option<String>) -> Result<(), String> {
         if previous_version.as_deref() == Some("fail") {
             return Err("init is told to fail".into());
@@ -57,17 +57,17 @@ impl Lapp for Stress {
                 .clone()
                 .unwrap_or_else(|| "none".into()),
             Some("/print") => {
-                println!("stress stdout line");
-                eprint!("stress stderr ");
+                println!("probe stdout line");
+                eprint!("probe stderr ");
                 eprintln!("line");
                 // Unbuffered, unlike stdout: the host gets the tail without a line break.
-                eprint!("stress stderr tail");
+                eprint!("probe stderr tail");
                 "ok".into()
             },
-            Some("/panic") => panic!("stress is told to panic"),
+            Some("/panic") => panic!("probe is told to panic"),
             Some(path) if path.starts_with("/write/") => {
                 let file = &path["/write".len()..];
-                match fs::write(file, "written by stress") {
+                match fs::write(file, "written by probe") {
                     Ok(()) => "ok".into(),
                     Err(err) => format!("error: {err}"),
                 }
@@ -114,4 +114,4 @@ fn fetch(query: &str) -> String {
     }
 }
 
-laplace_back_api::export!(Stress);
+laplace_back_api::export!(Probe);
