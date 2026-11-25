@@ -77,6 +77,18 @@ pub async fn update_lapp(
     Ok(updated)
 }
 
+/// Runs off the main thread: it waits for a call in progress to stop the backend.
+#[tauri::command]
+pub async fn stop_lapp(app: AppHandle, webview_window: WebviewWindow, name: String) -> Result<LappInfo, String> {
+    require_launcher(webview_window.label(), "stop_lapp").map_err(reject)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<State>().lapps.stop_lapp(&name).map(|lapp| lapp.info(&name))
+    })
+    .await
+    .map_err(|err| reject(format!("The lapp stop task has failed: {err}")))?
+    .map_err(reject)
+}
+
 /// Async, since building a window in a synchronous command deadlocks on Windows.
 #[tauri::command]
 pub async fn open_lapp(
@@ -179,6 +191,7 @@ mod tests {
     fn only_the_launcher_window_passes() {
         assert!(require_launcher(lapp::MAIN_NAME, "get_lapps").is_ok());
 
+        assert!(require_launcher("echo", "stop_lapp").is_err());
         let err = require_launcher("echo", "update_lapp").unwrap_err();
         assert!(matches!(
             &err,

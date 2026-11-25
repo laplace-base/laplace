@@ -86,8 +86,17 @@ Laplace — платформа local-first веб-приложений. Поль
 (`documentLaunchMode="always"`).
 
 Окно лаунчера создаётся из `Tauri.toml` с меткой `laplace`. Команды управления платформой
-(`get_lapps`, `update_lapp`, `open_lapp`) первым делом вызывают `require_launcher` и отклоняют вызов
-из любого другого окна; `handle_http` и `get_lang` доступны всем. Tauri ACL не используется: он
+(`get_lapps`, `update_lapp`, `open_lapp`, `stop_lapp`) первым делом вызывают `require_launcher` и
+отклоняют вызов из любого другого окна; `handle_http` и `get_lang` доступны всем.
+
+Список лаппов лаунчера (`crates/front/src/lapps.rs`) строится по `get_lapps` (`LappInfo`: заголовок,
+описание, версия, теги, `has_backend`, `is_running`); действия — htmx-запросы на клиентские пути
+(`/lapps`, `/lapps/<name>/open`, `/lapps/<name>/stop`), которые `client-router` отдаёт асинхронному
+`route`, а тот вызывает команду и рисует список заново. Состояние меняется вне лаунчера (окно лаппа
+открыто, back поднялся по запросу), поэтому список перечитывается при возврате фокуса окну лаунчера
+(событие `refresh-lapps`) и кнопкой «Refresh». `stop_lapp` сбрасывает инстанс back-а
+(`LappsManager::stop_lapp`), решений пользователя не меняет и окно лаппа не закрывает: следующий его
+запрос поднимает back заново. Tauri ACL не используется: он
 выбирает окна по той же метке, а команды с нелокального origin Tauri отклоняет и без него.
 
 Каждое окно, и лаунчер тоже, открыто на своей схеме `lapp-<name>://localhost/<name>/index.html`

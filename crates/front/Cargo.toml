@@ -15,6 +15,7 @@ console_log = { workspace = true }
 hypertext = { workspace = true }
 iconic = { workspace = true }
 laplace-front-api = { workspace = true }
+laplace-settings = { workspace = true }
 log = { workspace = true }
 serde = { workspace = true }
 serde-wasm-bindgen = { workspace = true }

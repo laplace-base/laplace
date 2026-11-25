@@ -23,3 +23,17 @@
   padding: var(--wa-space-xl);
   margin-inline: auto;
 }
+
+.lapp {
+  padding-block: var(--wa-space-s);
+  border-block-end: var(--wa-border-width-s) solid var(--wa-color-surface-border);
+}
+
+.lapp-version,
+.lapp-description {
+  color: var(--wa-color-text-quiet);
+}
+
+.lapp-action-hidden {
+  visibility: hidden;
+}

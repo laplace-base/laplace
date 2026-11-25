@@ -1387,7 +1387,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -2192,10 +2192,9 @@ dependencies = [
 
 [[package]]
 name = "iconic"
-version = "0.1.3"
-source = "git+https://github.com/XX/iconic#16f0ad44c3a48d977da94fd0ae3e70cafe6592f1"
+version = "0.2.0"
+source = "git+https://github.com/XX/iconic#3db7d740b2794171b1acaae0ba4f3bd035255656"
 dependencies = [
- "derive_more",
  "hypertext",
 ]
 
@@ -2646,6 +2645,7 @@ dependencies = [
  "hypertext",
  "iconic",
  "laplace-front-api",
+ "laplace-settings",
  "log",
  "serde",
  "serde-wasm-bindgen",
@@ -3883,7 +3883,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -4809,7 +4809,7 @@ dependencies = [
  "getrandom 0.4.3",
  "once_cell",
  "rustix",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -6095,7 +6095,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -6390,7 +6390,7 @@ checksum = "589f6da84c646204747d1270a2a5661ea66ed1cced2631d546fdfb155959f9ec"
 [[package]]
 name = "wingy-hypertext"
 version = "0.1.0"
-source = "git+https://github.com/XX/wingy-hypertext?branch=dev#77493eefc1845759ecbe66b12a64f5c556d168d8"
+source = "git+https://github.com/XX/wingy-hypertext?branch=dev#f137b86bf4b5f34debb6e0bbcb3e3102d171551d"
 dependencies = [
  "derive_more",
  "hypertext",
@@ -6402,7 +6402,7 @@ dependencies = [
 [[package]]
 name = "wingy-hypertext-macros"
 version = "0.1.0"
-source = "git+https://github.com/XX/wingy-hypertext?branch=dev#77493eefc1845759ecbe66b12a64f5c556d168d8"
+source = "git+https://github.com/XX/wingy-hypertext?branch=dev#f137b86bf4b5f34debb6e0bbcb3e3102d171551d"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -6412,7 +6412,7 @@ dependencies = [
 [[package]]
 name = "wingy-hypertext-web"
 version = "0.1.0"
-source = "git+https://github.com/XX/wingy-hypertext?branch=dev#77493eefc1845759ecbe66b12a64f5c556d168d8"
+source = "git+https://github.com/XX/wingy-hypertext?branch=dev#f137b86bf4b5f34debb6e0bbcb3e3102d171551d"
 dependencies = [
  "const_format",
  "futures",

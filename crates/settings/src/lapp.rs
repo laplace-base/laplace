@@ -997,10 +997,21 @@ pub struct LappInfo {
     pub name: String,
     pub manifest_settings: LappManifestSettings,
     pub user_settings: LappUserSettings,
+    /// Whether the lapp has a backend: without one it is a frontend only, never running.
+    #[serde(default)]
+    pub has_backend: bool,
     pub is_running: bool,
 }
 
 impl LappInfo {
+    /// The title of the lapp: the user's one, else the manifest one, else the lapp name.
+    pub fn title(&self) -> &str {
+        [self.user_settings.title(), self.manifest_settings.title()]
+            .into_iter()
+            .find(|title| !title.is_empty())
+            .unwrap_or(&self.name)
+    }
+
     pub fn effective_permissions(&self) -> PermissionsSettings {
         self.user_settings.effective_permissions(&self.manifest_settings)
     }

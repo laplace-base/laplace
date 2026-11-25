@@ -1041,3 +1041,30 @@ fn channel_needs_invoke_back() {
         Err(LappError::PermissionDenied { .. })
     ));
 }
+
+#[test]
+fn stop_lapp_stops_the_backend_and_keeps_the_decisions() {
+    let fixture = Fixture::new("stop")
+        .lapp("echo", MANIFEST, true, None)
+        .lapp("front-only", MANIFEST, false, None);
+    let state = fixture.state();
+
+    assert!(get(&state, "echo").is_ok());
+    let before = state.lapps.lapp("echo").unwrap().user_settings_read().clone();
+
+    let info = state.lapps.stop_lapp("echo").unwrap().info("echo");
+    assert!(!info.is_running && info.has_backend);
+    assert!(!state.lapps.is_running("echo"));
+    assert_eq!(
+        format!("{:?}", state.lapps.lapp("echo").unwrap().user_settings_read()),
+        format!("{before:?}")
+    );
+    assert!(!fixture.settings().user_config_path("echo").exists());
+
+    // The next request starts it anew.
+    assert!(get(&state, "echo").is_ok());
+
+    let front_only = state.lapps.stop_lapp("front-only").unwrap().info("front-only");
+    assert!(!front_only.has_backend && !front_only.is_running);
+    assert!(matches!(state.lapps.stop_lapp("missing"), Err(LappError::NotFound(_))));
+}

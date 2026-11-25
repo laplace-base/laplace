@@ -123,6 +123,7 @@ impl Lapp {
             name: name.into(),
             manifest_settings: self.manifest_settings.clone(),
             user_settings: self.user_settings_read().clone(),
+            has_backend: self.back_path.is_some(),
             is_running: self.is_running(),
         }
     }

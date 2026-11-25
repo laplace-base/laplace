@@ -1,20 +1,32 @@
-use std::future::Future;
-
+use laplace_front_api::http::Error;
 use laplace_front_api::{invoke_without_args, try_invoke};
-use serde::{Deserialize, Serialize};
+use laplace_settings::lapp::LappInfo;
+use serde::Serialize;
 use wasm_bindgen::JsValue;
-use wasm_dom::UnwrapThrowExt;
 
 pub async fn get_lang() -> JsValue {
     invoke_without_args("get_lang").await
 }
 
-#[derive(Serialize, Deserialize)]
-struct OpenLappArgs<'a> {
+#[derive(Serialize)]
+struct NameArgs<'a> {
     name: &'a str,
 }
 
-pub fn open_lapp(name: impl AsRef<str>) -> impl Future<Output = Result<JsValue, JsValue>> + 'static {
-    let args = serde_wasm_bindgen::to_value(&OpenLappArgs { name: name.as_ref() }).unwrap_throw();
-    try_invoke("open_lapp", args)
+/// The registered lapps, without the launcher, by name.
+pub async fn get_lapps() -> Result<Vec<LappInfo>, Error> {
+    let lapps = try_invoke("get_lapps", JsValue::UNDEFINED).await?;
+    Ok(serde_wasm_bindgen::from_value(lapps)?)
+}
+
+/// Opens the window of the lapp `name`, or raises it if it is open.
+pub async fn open_lapp(name: &str) -> Result<(), Error> {
+    try_invoke("open_lapp", serde_wasm_bindgen::to_value(&NameArgs { name })?).await?;
+    Ok(())
+}
+
+/// Stops the backend of the lapp `name`; its window, if open, stays.
+pub async fn stop_lapp(name: &str) -> Result<LappInfo, Error> {
+    let info = try_invoke("stop_lapp", serde_wasm_bindgen::to_value(&NameArgs { name })?).await?;
+    Ok(serde_wasm_bindgen::from_value(info)?)
 }

@@ -1,4 +1,4 @@
-# CLAUDE.md
+# AGENTS.md
 
 Guidance for AI agents when working in this repository.
 
@@ -24,7 +24,7 @@ lapp's `handler.handle`. The Tauri window *label* is the lapp name — that is h
 | Path | Crate | Role |
 | --- | --- | --- |
 | `crates/app` | `laplace-app` | Tauri host: CLI, settings load, wasmtime lapp manager, Tauri commands, asset provider |
-| `crates/front` | `laplace-front` | The Laplace launcher UI, compiled to wasm |
+| `crates/front` | `laplace-front` | The Laplace launcher UI, compiled to wasm: the lapps of `get_lapps` (`laplace-settings` without `io`), opened and stopped through htmx requests its async `route` answers |
 | `crates/settings` | `laplace-settings` | `Laplace.toml` (platform), lapp `manifest.toml` and user decision schemas, shared by host and front; file IO behind the `io` feature |
 | `crates/common-api` | `laplace-common-api` | Serde-able `http::{Request,Response,Header}` shared by host and front |
 | `crates/front-api` | `laplace-front-api` | wasm-side bindings to `window.__TAURI__.core.invoke` |

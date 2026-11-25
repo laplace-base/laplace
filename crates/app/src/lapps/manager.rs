@@ -226,15 +226,22 @@ impl LappsManager {
     }
 
     pub fn restart_lapp(&self, name: &str) -> LappResult<()> {
+        let lapp = self.stop_lapp(name)?;
+        self.instance(name, lapp).map(drop)?;
+
+        Ok(())
+    }
+
+    /// Stops the backend of the lapp `name`, waiting for a call in progress; the next request starts
+    /// it anew. The user decisions are not changed, and an open window stays open.
+    pub fn stop_lapp(&self, name: &str) -> LappResult<&Lapp> {
         let lapp = self.lapp(name).ok_or_else(|| LappError::NotFound(name.into()))?;
 
         if lapp.lock_instance().take().is_some() {
-            log::debug!("Stop lapp '{}'", lapp.manifest_settings.lapp_name);
+            log::debug!("Stop lapp '{name}'");
         }
 
-        drop(self.instance(name, lapp)?);
-
-        Ok(())
+        Ok(lapp)
     }
 
     /// Whether a window may be opened for the lapp `name`.

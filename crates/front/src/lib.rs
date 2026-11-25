@@ -23,17 +23,22 @@ pub fn init() {
 
     init_page_element();
     listen_click_actions();
-
-    lapps::register_actions();
 }
 
+/// Answers an htmx request of the launcher page.
 #[wasm_bindgen]
-pub fn route(path: &str) -> String {
-    main_section(path).render().into_inner()
+pub async fn route(path: &str) -> String {
+    match lapps::route(path).await {
+        Some(html) => html,
+        None => {
+            log::error!("Unknown route '{path}'");
+            String::new()
+        },
+    }
 }
 
 fn main_section(_route_path: &str) -> impl Renderable {
-    lapps::list()
+    lapps::container()
 }
 
 #[wasm_bindgen]
