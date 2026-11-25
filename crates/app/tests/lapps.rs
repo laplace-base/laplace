@@ -22,32 +22,36 @@ front = ["invoke_back"]
 /// Temporary lapp roots; every lapp with a backend runs the built echo component.
 struct Fixture {
     root: PathBuf,
+    settings: LappsSettings,
 }
 
 impl Fixture {
     fn new(test: &str) -> Self {
         let root = env::temp_dir().join(format!("laplace-lapps-{}-{test}", process::id()));
         fs::remove_dir_all(&root).ok();
-        Self { root }
-    }
 
-    fn settings(&self) -> LappsSettings {
-        LappsSettings {
-            back_root: self.root.join("back"),
-            config_root: self.root.join("config"),
-            data_root: self.root.join("data"),
+        let settings = LappsSettings {
+            back_root: root.join("back"),
+            config_root: root.join("config"),
+            data_root: root.join("data"),
             call_timeout_ms: 500,
             memory_limit_mb: 64,
             ..Default::default()
-        }
+        };
+
+        Self { root, settings }
     }
 
-    fn lapp(&self, name: &str, manifest: &str, back: bool, user_config: Option<&str>) -> &Self {
+    fn settings(&self) -> &LappsSettings {
+        &self.settings
+    }
+
+    fn lapp(self, name: &str, manifest: &str, back: bool, user_config: Option<&str>) -> Self {
         self.lapp_with_back(name, manifest, back.then_some("echo"), user_config)
     }
 
     /// A lapp whose backend is the built component of the example `back`.
-    fn lapp_with_back(&self, name: &str, manifest: &str, back: Option<&str>, user_config: Option<&str>) -> &Self {
+    fn lapp_with_back(self, name: &str, manifest: &str, back: Option<&str>, user_config: Option<&str>) -> Self {
         let settings = self.settings();
         let lapp_back_dir = settings.back_root.join(name);
 
@@ -72,7 +76,7 @@ impl Fixture {
     fn state(&self) -> State {
         State {
             lang: "en".into(),
-            lapps: LappsManager::load(&self.settings()),
+            lapps: LappsManager::load(self.settings()),
         }
     }
 }
@@ -94,8 +98,7 @@ fn get(state: &State, lapp_name: &str) -> Result<String, HttpError> {
 
 #[test]
 fn echo_responds_to_get() {
-    let fixture = Fixture::new("echo");
-    fixture.lapp("echo", MANIFEST, true, None);
+    let fixture = Fixture::new("echo").lapp("echo", MANIFEST, true, None);
     let state = fixture.state();
 
     assert_eq!(get(&state, "echo").unwrap(), "Echo :////echo/api/hello");
@@ -114,8 +117,7 @@ fn request_to_missing_lapp_fails() {
 
 #[test]
 fn lapp_without_user_settings_has_the_initial_ones() {
-    let fixture = Fixture::new("initial");
-    fixture.lapp("fresh", MANIFEST, true, None);
+    let fixture = Fixture::new("initial").lapp("fresh", MANIFEST, true, None);
     let state = fixture.state();
 
     let user = state.lapps.lapp("fresh").unwrap().user_settings_read();
@@ -128,8 +130,7 @@ fn lapp_without_user_settings_has_the_initial_ones() {
 
 #[test]
 fn disabled_lapp_fails() {
-    let fixture = Fixture::new("disabled");
-    fixture.lapp("off", MANIFEST, true, Some("[application]\nenabled = false\n"));
+    let fixture = Fixture::new("disabled").lapp("off", MANIFEST, true, Some("[application]\nenabled = false\n"));
     let state = fixture.state();
 
     assert!(matches!(
@@ -144,13 +145,9 @@ fn autoload_starts_at_load_and_the_rest_on_first_request() {
     let user_config = |autoload| {
         format!("[application]\nautoload = {autoload}\n\n[allowed.permissions]\nfront = [\"invoke_back\"]\n")
     };
-    let fixture = Fixture::new("autoload");
-    fixture.lapp("eager", MANIFEST, true, Some(&user_config(true))).lapp(
-        "lazy",
-        MANIFEST,
-        true,
-        Some(&user_config(false)),
-    );
+    let fixture = Fixture::new("autoload")
+        .lapp("eager", MANIFEST, true, Some(&user_config(true)))
+        .lapp("lazy", MANIFEST, true, Some(&user_config(false)));
     let state = fixture.state();
 
     assert!(state.lapps.is_running("eager"));
@@ -162,8 +159,7 @@ fn autoload_starts_at_load_and_the_rest_on_first_request() {
 
 #[test]
 fn lapp_without_back_fails() {
-    let fixture = Fixture::new("no-back");
-    fixture.lapp("front-only", MANIFEST, false, None);
+    let fixture = Fixture::new("no-back").lapp("front-only", MANIFEST, false, None);
     let state = fixture.state();
 
     assert!(matches!(
@@ -174,8 +170,7 @@ fn lapp_without_back_fails() {
 
 #[test]
 fn launcher_is_not_a_registered_lapp() {
-    let fixture = Fixture::new("launcher");
-    fixture.lapp(MAIN_NAME, MANIFEST, true, None);
+    let fixture = Fixture::new("launcher").lapp(MAIN_NAME, MANIFEST, true, None);
     let state = fixture.state();
 
     assert!(state.lapps.lapp(MAIN_NAME).is_none());
@@ -187,8 +182,7 @@ fn launcher_is_not_a_registered_lapp() {
 
 #[test]
 fn lapp_without_invoke_back_is_denied() {
-    let fixture = Fixture::new("denied");
-    fixture
+    let fixture = Fixture::new("denied")
         .lapp("revoked", MANIFEST, true, Some("[allowed.permissions]\nfront = []\n"))
         .lapp("unrequired", "[application]\ntitle = \"Test\"\n", true, None);
     let state = fixture.state();
@@ -210,8 +204,7 @@ fn lapp_without_invoke_back_is_denied() {
 
 #[test]
 fn lapp_with_unreadable_settings_is_skipped() {
-    let fixture = Fixture::new("unreadable");
-    fixture
+    let fixture = Fixture::new("unreadable")
         .lapp("bad-manifest", "[application\n", true, None)
         .lapp("bad-user-config", MANIFEST, true, Some("enabled = "))
         .lapp("good", MANIFEST, true, None);
@@ -224,8 +217,7 @@ fn lapp_with_unreadable_settings_is_skipped() {
 
 #[test]
 fn get_lapps_lists_registered_lapps_by_name() {
-    let fixture = Fixture::new("get-lapps");
-    fixture
+    let fixture = Fixture::new("get-lapps")
         .lapp("second", MANIFEST, true, Some("[application]\nautoload = true\n"))
         .lapp("first", MANIFEST, true, None);
     let state = fixture.state();
@@ -247,8 +239,7 @@ fn get_lapps_lists_registered_lapps_by_name() {
 
 #[test]
 fn disabling_stops_the_lapp() {
-    let fixture = Fixture::new("disable");
-    fixture.lapp("echo", MANIFEST, true, None);
+    let fixture = Fixture::new("disable").lapp("echo", MANIFEST, true, None);
 
     let state = fixture.state();
     let manifest_path = fixture.settings().manifest_path("echo");
@@ -272,8 +263,7 @@ fn disabling_stops_the_lapp() {
 
 #[test]
 fn revoking_invoke_back_stops_the_lapp() {
-    let fixture = Fixture::new("revoke");
-    fixture.lapp("echo", MANIFEST, true, None);
+    let fixture = Fixture::new("revoke").lapp("echo", MANIFEST, true, None);
     let state = fixture.state();
 
     assert!(get(&state, "echo").is_ok());
@@ -290,8 +280,7 @@ fn revoking_invoke_back_stops_the_lapp() {
 
 #[test]
 fn update_without_changes_keeps_everything() {
-    let fixture = Fixture::new("no-op");
-    fixture.lapp("echo", MANIFEST, true, None);
+    let fixture = Fixture::new("no-op").lapp("echo", MANIFEST, true, None);
     let state = fixture.state();
 
     assert!(get(&state, "echo").is_ok());
@@ -316,8 +305,7 @@ fn update_without_changes_keeps_everything() {
 
 #[test]
 fn window_title_falls_back_to_the_manifest_and_the_name() {
-    let fixture = Fixture::new("title");
-    fixture
+    let fixture = Fixture::new("title")
         .lapp("renamed", MANIFEST, true, Some("[application]\ntitle = \"Mine\"\n"))
         .lapp(
             "untitled-user",
@@ -336,8 +324,7 @@ fn window_title_falls_back_to_the_manifest_and_the_name() {
 
 #[test]
 fn vendor_is_not_a_registered_lapp() {
-    let fixture = Fixture::new("vendor");
-    fixture.lapp(VENDOR_NAME, MANIFEST, true, None);
+    let fixture = Fixture::new("vendor").lapp(VENDOR_NAME, MANIFEST, true, None);
     let state = fixture.state();
 
     assert!(state.lapps.lapp(VENDOR_NAME).is_none());
@@ -345,8 +332,7 @@ fn vendor_is_not_a_registered_lapp() {
 
 #[test]
 fn restarted_backend_is_not_compiled_again() {
-    let fixture = Fixture::new("compiled-once");
-    fixture.lapp("echo", MANIFEST, true, None);
+    let fixture = Fixture::new("compiled-once").lapp("echo", MANIFEST, true, None);
     let state = fixture.state();
 
     assert!(get(&state, "echo").is_ok());
@@ -373,8 +359,7 @@ fn request(state: &State, lapp_name: &str, path: &str) -> Result<String, HttpErr
 
 #[test]
 fn endless_call_is_interrupted_and_the_lapp_recovers() {
-    let fixture = Fixture::new("deadline");
-    fixture
+    let fixture = Fixture::new("deadline")
         .lapp_with_back("probe", MANIFEST, Some("probe"), None)
         .lapp("echo", MANIFEST, true, None);
     let state = Arc::new(fixture.state());
@@ -406,8 +391,7 @@ fn endless_call_is_interrupted_and_the_lapp_recovers() {
 
 #[test]
 fn memory_beyond_the_limit_fails_the_call_only() {
-    let fixture = Fixture::new("memory");
-    fixture.lapp_with_back("probe", MANIFEST, Some("probe"), None);
+    let fixture = Fixture::new("memory").lapp_with_back("probe", MANIFEST, Some("probe"), None);
     let state = fixture.state();
 
     assert!(matches!(
@@ -439,8 +423,7 @@ fn user_version(fixture: &Fixture, state: &State, name: &str) -> String {
 
 #[test]
 fn init_gets_the_previous_version_once() {
-    let fixture = Fixture::new("init-upgrade");
-    fixture.lapp_with_back(
+    let fixture = Fixture::new("init-upgrade").lapp_with_back(
         "probe",
         VERSIONED_MANIFEST,
         Some("probe"),
@@ -457,8 +440,7 @@ fn init_gets_the_previous_version_once() {
 
 #[test]
 fn init_of_a_new_lapp_gets_no_version() {
-    let fixture = Fixture::new("init-new");
-    fixture.lapp_with_back("probe", VERSIONED_MANIFEST, Some("probe"), None);
+    let fixture = Fixture::new("init-new").lapp_with_back("probe", VERSIONED_MANIFEST, Some("probe"), None);
     let state = fixture.state();
 
     assert_eq!(request(&state, "probe", "previous").unwrap(), "none");
@@ -467,8 +449,7 @@ fn init_of_a_new_lapp_gets_no_version() {
 
 #[test]
 fn failed_init_keeps_the_lapp_stopped_and_the_version() {
-    let fixture = Fixture::new("init-fail");
-    fixture.lapp_with_back(
+    let fixture = Fixture::new("init-fail").lapp_with_back(
         "probe",
         VERSIONED_MANIFEST,
         Some("probe"),
@@ -528,8 +509,7 @@ fn logged_by(target: &str, text: &str) -> Vec<(log::Level, String)> {
 #[test]
 fn backend_output_goes_to_the_log_line_by_line() {
     logged();
-    let fixture = Fixture::new("output");
-    fixture.lapp_with_back("probe", MANIFEST, Some("probe"), None);
+    let fixture = Fixture::new("output").lapp_with_back("probe", MANIFEST, Some("probe"), None);
     let state = fixture.state();
 
     assert_eq!(request(&state, "probe", "print").unwrap(), "ok");
@@ -544,8 +524,7 @@ fn backend_output_goes_to_the_log_line_by_line() {
 #[test]
 fn backend_panic_message_goes_to_the_log() {
     logged();
-    let fixture = Fixture::new("panic");
-    fixture.lapp_with_back("probe", MANIFEST, Some("probe"), None);
+    let fixture = Fixture::new("panic").lapp_with_back("probe", MANIFEST, Some("probe"), None);
     let state = fixture.state();
 
     assert!(request(&state, "probe", "panic").is_err());
@@ -556,8 +535,7 @@ fn backend_panic_message_goes_to_the_log() {
 
 #[test]
 fn backend_of_another_contract_is_not_started() {
-    let fixture = Fixture::new("contract");
-    fixture.lapp("old", MANIFEST, false, None);
+    let fixture = Fixture::new("contract").lapp("old", MANIFEST, false, None);
 
     // A component with the old handler export only; the host reads the text format too.
     let old = r#"(component
@@ -594,21 +572,19 @@ fn files_user_config(back_permissions: &[&str], data_dir: Option<&str>) -> Strin
     )
 }
 
-fn files_fixture(test: &str, back_permissions: &[&str], data_dir: Option<&str>) -> (Fixture, State) {
-    let fixture = Fixture::new(test);
-    fixture.lapp_with_back(
+fn files_fixture(test: &str, back_permissions: &[&str], data_dir: Option<&str>) -> Fixture {
+    Fixture::new(test).lapp_with_back(
         "probe",
         FILES_MANIFEST,
         Some("probe"),
         Some(&files_user_config(back_permissions, data_dir)),
-    );
-    let state = fixture.state();
-    (fixture, state)
+    )
 }
 
 #[test]
 fn backend_without_file_permissions_has_no_files() {
-    let (fixture, state) = files_fixture("files-none", &[], None);
+    let fixture = files_fixture("files-none", &[], None);
+    let state = fixture.state();
 
     assert!(request(&state, "probe", "write/note.txt").unwrap().starts_with("error"));
     assert!(request(&state, "probe", "read/note.txt").unwrap().starts_with("error"));
@@ -617,7 +593,8 @@ fn backend_without_file_permissions_has_no_files() {
 
 #[test]
 fn file_read_reads_but_does_not_write() {
-    let (fixture, state) = files_fixture("files-read", &["file_read"], None);
+    let fixture = files_fixture("files-read", &["file_read"], None);
+    let state = fixture.state();
     let data_dir = fixture.settings().data_root.join("probe");
 
     fs::create_dir_all(&data_dir).unwrap();
@@ -632,7 +609,8 @@ fn file_read_reads_but_does_not_write() {
 
 #[test]
 fn file_write_writes_into_the_data_directory() {
-    let (fixture, state) = files_fixture("files-write", &["file_write"], None);
+    let fixture = files_fixture("files-write", &["file_write"], None);
+    let state = fixture.state();
 
     assert_eq!(request(&state, "probe", "write/note.txt").unwrap(), "ok");
     assert_eq!(request(&state, "probe", "read/note.txt").unwrap(), "written by probe");
@@ -647,7 +625,8 @@ fn user_data_dir_moves_the_files() {
     let own = env::temp_dir().join(format!("laplace-lapps-{}-own-data", process::id()));
     fs::remove_dir_all(&own).ok();
 
-    let (fixture, state) = files_fixture("files-own", &["file_write"], Some(own.to_str().unwrap()));
+    let fixture = files_fixture("files-own", &["file_write"], Some(own.to_str().unwrap()));
+    let state = fixture.state();
 
     assert_eq!(request(&state, "probe", "write/note.txt").unwrap(), "ok");
     assert_eq!(fs::read_to_string(own.join("note.txt")).unwrap(), "written by probe");
@@ -658,10 +637,11 @@ fn user_data_dir_moves_the_files() {
 
 #[test]
 fn backend_does_not_leave_its_data_directory() {
-    let (fixture, state) = files_fixture("files-outside", &["file_read", "file_write"], None);
-    let data_root = fixture.settings().data_root;
+    let fixture = files_fixture("files-outside", &["file_read", "file_write"], None);
+    let state = fixture.state();
+    let data_root = &fixture.settings().data_root;
 
-    fs::create_dir_all(&data_root).unwrap();
+    fs::create_dir_all(data_root).unwrap();
     fs::write(data_root.join("outside.txt"), "outside").unwrap();
 
     assert!(
@@ -682,8 +662,9 @@ fn backend_does_not_leave_its_data_directory() {
 fn symlink_out_of_the_data_directory_is_not_followed() {
     use std::os;
 
-    let (fixture, state) = files_fixture("files-symlink", &["file_read"], None);
-    let data_root = fixture.settings().data_root;
+    let fixture = files_fixture("files-symlink", &["file_read"], None);
+    let state = fixture.state();
+    let data_root = &fixture.settings().data_root;
 
     fs::create_dir_all(data_root.join("probe")).unwrap();
     fs::write(data_root.join("outside.txt"), "outside").unwrap();
@@ -720,8 +701,7 @@ fn todo_call(state: &State, method: &str, path: &str, body: &str) -> (u16, Strin
 
 #[test]
 fn todo_without_the_database_permission_tells_why() {
-    let fixture = Fixture::new("todo-denied");
-    fixture.lapp_with_back("todo", TODO_MANIFEST, Some("todo"), None);
+    let fixture = Fixture::new("todo-denied").lapp_with_back("todo", TODO_MANIFEST, Some("todo"), None);
     let state = fixture.state();
 
     let (status, body) = todo_call(&state, "GET", "list", "");
@@ -733,8 +713,7 @@ fn todo_without_the_database_permission_tells_why() {
 
 #[test]
 fn todo_tasks_survive_a_restart() {
-    let fixture = Fixture::new("todo-tasks");
-    fixture.lapp_with_back("todo", TODO_MANIFEST, Some("todo"), Some(TODO_ALLOWED));
+    let fixture = Fixture::new("todo-tasks").lapp_with_back("todo", TODO_MANIFEST, Some("todo"), Some(TODO_ALLOWED));
     let state = fixture.state();
 
     assert_eq!(todo_call(&state, "GET", "list", ""), (200, r#"{"List":[]}"#.into()));
@@ -782,9 +761,8 @@ fn todo_tasks_survive_a_restart() {
 
 #[test]
 fn database_path_outside_the_data_directory_is_refused() {
-    let fixture = Fixture::new("todo-path");
     let manifest = TODO_MANIFEST.replace(r#"path = "todos.db""#, r#"path = "../todos.db""#);
-    fixture.lapp_with_back("todo", &manifest, Some("todo"), Some(TODO_ALLOWED));
+    let fixture = Fixture::new("todo-path").lapp_with_back("todo", &manifest, Some("todo"), Some(TODO_ALLOWED));
     let state = fixture.state();
 
     let request = Request::get("/todo/api/list").build().unwrap();
@@ -849,7 +827,7 @@ fn http_server(answers: bool) -> u16 {
     port
 }
 
-fn http_fixture(test: &str, required_hosts: &str, allowed_hosts: &str, permitted: bool) -> (Fixture, State) {
+fn http_fixture(test: &str, required_hosts: &str, allowed_hosts: &str, permitted: bool) -> Fixture {
     let manifest = format!(
         "[application]\ntitle = \"Test\"\n\n[required.permissions]\nfront = [\"invoke_back\"]\nback = [\"http\"]\n\n\
          [required.network.http.back]\nhosts = {required_hosts}\nmethods = [\"get\"]\ntimeout_ms = 200\n"
@@ -860,10 +838,7 @@ fn http_fixture(test: &str, required_hosts: &str, allowed_hosts: &str, permitted
          {allowed_hosts}\n"
     );
 
-    let fixture = Fixture::new(test);
-    fixture.lapp_with_back("probe", &manifest, Some("probe"), Some(&user_config));
-    let state = fixture.state();
-    (fixture, state)
+    Fixture::new(test).lapp_with_back("probe", &manifest, Some("probe"), Some(&user_config))
 }
 
 fn fetch(state: &State, query: &str) -> String {
@@ -874,7 +849,8 @@ fn fetch(state: &State, query: &str) -> String {
 fn outgoing_http_needs_the_permission() {
     let port = http_server(true);
     let host = format!("[\"127.0.0.1:{port}\"]");
-    let (_fixture, state) = http_fixture("http-denied", &host, &host, false);
+    let fixture = http_fixture("http-denied", &host, &host, false);
+    let state = fixture.state();
 
     let answer = fetch(&state, &format!("url=http://127.0.0.1:{port}/"));
     assert!(answer.starts_with("denied"), "{answer}");
@@ -884,7 +860,8 @@ fn outgoing_http_needs_the_permission() {
 fn outgoing_http_reaches_a_listed_host() {
     let port = http_server(true);
     let host = format!("[\"127.0.0.1:{port}\"]");
-    let (_fixture, state) = http_fixture("http-listed", &host, &host, true);
+    let fixture = http_fixture("http-listed", &host, &host, true);
+    let state = fixture.state();
 
     assert_eq!(fetch(&state, &format!("url=http://127.0.0.1:{port}/hi")), "200 hello");
 
@@ -899,7 +876,8 @@ fn outgoing_http_reaches_a_listed_host() {
 #[test]
 fn outgoing_http_to_all_hosts_is_not_local() {
     let port = http_server(true);
-    let (_fixture, state) = http_fixture("http-all", "\"all\"", "\"all\"", true);
+    let fixture = http_fixture("http-all", "\"all\"", "\"all\"", true);
+    let state = fixture.state();
 
     for url in [
         format!("http://127.0.0.1:{port}/"),
@@ -915,7 +893,9 @@ fn outgoing_http_to_all_hosts_is_not_local() {
 fn outgoing_http_times_out_and_the_back_goes_on() {
     let port = http_server(false);
     let host = format!("[\"127.0.0.1:{port}\"]");
-    let (_fixture, state) = http_fixture("http-timeout", &host, &host, true);
+    let fixture = http_fixture("http-timeout", &host, &host, true);
+    let state = fixture.state();
+
     assert_eq!(request(&state, "probe", "ok").unwrap(), "ok");
 
     let started = Instant::now();
@@ -931,7 +911,8 @@ fn outgoing_http_methods_are_of_the_host_entry() {
     let port = http_server(true);
     let required = format!("[{{ host = \"127.0.0.1:{port}\", methods = [\"post\"] }}]");
     let allowed = format!("[\"127.0.0.1:{port}\"]");
-    let (_fixture, state) = http_fixture("http-entry-methods", &required, &allowed, true);
+    let fixture = http_fixture("http-entry-methods", &required, &allowed, true);
+    let state = fixture.state();
 
     let url = format!("url=http://127.0.0.1:{port}/");
     assert_eq!(fetch(&state, &format!("{url}&method=POST")), "200 hello");
@@ -944,7 +925,8 @@ fn outgoing_http_methods_narrowed_by_the_user() {
     let port = http_server(true);
     let required = format!("[{{ host = \"127.0.0.1:{port}\", methods = [\"get\", \"post\"] }}]");
     let allowed = format!("[{{ host = \"127.0.0.1:{port}\", methods = [\"get\"] }}]");
-    let (_fixture, state) = http_fixture("http-user-methods", &required, &allowed, true);
+    let fixture = http_fixture("http-user-methods", &required, &allowed, true);
+    let state = fixture.state();
 
     let url = format!("url=http://127.0.0.1:{port}/");
     assert_eq!(fetch(&state, &url), "200 hello");
@@ -958,11 +940,15 @@ fn outgoing_http_to_a_network() {
     let url = format!("url=http://127.0.0.1:{port}/");
 
     let loopback = format!("[{{ network = \"loopback\", ports = [{port}] }}]");
-    let (_fixture, state) = http_fixture("http-net-loopback", &loopback, "\"all\"", true);
+    let fixture = http_fixture("http-net-loopback", &loopback, "\"all\"", true);
+    let state = fixture.state();
+
     assert_eq!(fetch(&state, &url), "200 hello");
 
     let lan = "[{ network = \"lan\" }]";
-    let (_fixture, state) = http_fixture("http-net-lan", lan, "\"all\"", true);
+    let fixture = http_fixture("http-net-lan", lan, "\"all\"", true);
+    let state = fixture.state();
+
     let answer = fetch(&state, &url);
     assert!(answer.starts_with("denied"), "{answer}");
 }
@@ -973,11 +959,15 @@ fn outgoing_http_user_network_stays_inside_the_manifest_one() {
     let url = format!("url=http://127.0.0.1:{port}/");
     let user = "[{ network = \"127.0.0.0/8\" }]";
 
-    let (_fixture, state) = http_fixture("http-net-outside", "[{ network = \"lan\" }]", user, true);
+    let fixture = http_fixture("http-net-outside", "[{ network = \"lan\" }]", user, true);
+    let state = fixture.state();
+
     let answer = fetch(&state, &url);
     assert!(answer.starts_with("denied"), "{answer}");
 
-    let (_fixture, state) = http_fixture("http-net-inside", "[{ network = \"loopback\" }]", user, true);
+    let fixture = http_fixture("http-net-inside", "[{ network = \"loopback\" }]", user, true);
+    let state = fixture.state();
+
     assert_eq!(fetch(&state, &url), "200 hello");
 }
 
@@ -994,8 +984,7 @@ fn receiver() -> (Arc<Mutex<Vec<String>>>, laplace_app_lib::front::Subscriber) {
 
 #[test]
 fn backend_pushes_to_the_subscribed_window() {
-    let fixture = Fixture::new("push");
-    fixture.lapp_with_back("probe", MANIFEST, Some("probe"), None);
+    let fixture = Fixture::new("push").lapp_with_back("probe", MANIFEST, Some("probe"), None);
     let state = fixture.state();
 
     assert_eq!(request(&state, "probe", "push").unwrap(), "error: no client");
@@ -1013,8 +1002,7 @@ fn backend_pushes_to_the_subscribed_window() {
 
 #[test]
 fn window_message_reaches_the_backend_and_its_answer_the_window() {
-    let fixture = Fixture::new("push-message");
-    fixture.lapp_with_back("probe", MANIFEST, Some("probe"), None);
+    let fixture = Fixture::new("push-message").lapp_with_back("probe", MANIFEST, Some("probe"), None);
     let state = fixture.state();
 
     let (received, subscriber) = receiver();
@@ -1025,8 +1013,7 @@ fn window_message_reaches_the_backend_and_its_answer_the_window() {
 
 #[test]
 fn gone_window_is_unsubscribed() {
-    let fixture = Fixture::new("push-gone");
-    fixture.lapp_with_back("probe", MANIFEST, Some("probe"), None);
+    let fixture = Fixture::new("push-gone").lapp_with_back("probe", MANIFEST, Some("probe"), None);
     let state = fixture.state();
 
     state
@@ -1040,9 +1027,8 @@ fn gone_window_is_unsubscribed() {
 
 #[test]
 fn channel_needs_invoke_back() {
-    let fixture = Fixture::new("push-denied");
     let manifest = "[application]\ntitle = \"Test\"\n";
-    fixture.lapp_with_back("probe", manifest, Some("probe"), None);
+    let fixture = Fixture::new("push-denied").lapp_with_back("probe", manifest, Some("probe"), None);
     let state = fixture.state();
 
     let (_received, subscriber) = receiver();
