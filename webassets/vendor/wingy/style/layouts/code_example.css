@@ -10,6 +10,15 @@
   --code-example-preview-padding-inline-start: var(--wa-space-xl);
   --code-example-preview-padding-inline-end: calc(var(--wa-space-xl) + var(--code-example-resizer-inline-size));
 
+  /* Frozen above the preview so the resizer keeps the page's colors even when a per-example
+     color scheme override is applied to .code-example-preview. */
+  --code-example-chrome-surface: var(--wa-color-surface-default);
+  --code-example-chrome-surface-lowered: var(--wa-color-surface-lowered);
+  --code-example-chrome-text-quiet: var(--wa-color-text-quiet);
+  --code-example-chrome-text-normal: var(--wa-color-text-normal);
+  --code-example-chrome-fill-quiet: var(--wa-color-neutral-fill-quiet);
+  --code-example-chrome-border: var(--wa-border-style) var(--wa-panel-border-width) var(--wa-color-neutral-border-quiet);
+
   background: var(--wa-color-surface-lowered);
   border: var(--wa-border-style) var(--wa-panel-border-width) var(--wa-color-neutral-border-quiet);
   border-radius: var(--wa-border-radius-l);
@@ -21,13 +30,18 @@
 .code-example-preview {
   position: relative;
   background: var(--wa-color-surface-default);
+  color: var(--wa-color-text-normal);
   border-top-left-radius: inherit;
   border-top-right-radius: inherit;
-  border-bottom: var(--wa-border-style) var(--wa-panel-border-width) var(--wa-color-neutral-border-quiet);
+  /* Resolved on .code-example, so a color scheme override of the preview keeps the page border color */
+  border-bottom: var(--code-example-border);
   padding: 2rem 3.25rem 2rem 2rem;
   min-width: 20rem;
   max-width: 100%;
+}
 
+/* The demo itself: the element the text direction of the preview is switched on */
+.code-example-content {
   > :first-child:not(dialog) {
     margin-block-start: 0;
   }
@@ -59,15 +73,38 @@
   bottom: 0;
   width: 1.75rem;
   font-size: 20px;
-  color: var(--wa-color-text-quiet);
-  background-color: var(--wa-color-neutral--wa-color-surface-default);
-  border-left: var(--wa-border-style) var(--wa-panel-border-width) var(--wa-color-neutral-border-quiet);
+  color: var(--code-example-chrome-text-quiet);
+  background-color: var(--code-example-chrome-surface);
+  border-left: var(--code-example-chrome-border);
   border-top-right-radius: var(--wa-border-radius-l);
   cursor: ew-resize;
+  transition:
+    background-color var(--wa-transition-fast) var(--wa-transition-easing),
+    color var(--wa-transition-fast) var(--wa-transition-easing);
+
+  &:hover {
+    background-color: var(--code-example-chrome-surface-lowered);
+    color: var(--code-example-chrome-text-normal);
+  }
+
+  &:active {
+    background-color: var(--code-example-chrome-fill-quiet);
+    color: var(--code-example-chrome-text-normal);
+  }
 
   .icon {
     font-size: 1rem;
   }
+
+  @media (prefers-reduced-motion: reduce) {
+    transition: none;
+  }
+}
+
+/* Keep the resizer highlighted while dragging, even when the pointer leaves it */
+.code-example-preview--dragging .code-example-resizer {
+  background-color: var(--code-example-chrome-fill-quiet);
+  color: var(--code-example-chrome-text-normal);
 }
 
 @media screen and (max-width: 600px) {
@@ -210,6 +247,19 @@
     text-align: center;
     padding: 0.5rem;
     cursor: pointer;
+    transition:
+      background-color var(--wa-transition-fast) var(--wa-transition-easing),
+      color var(--wa-transition-fast) var(--wa-transition-easing);
+
+    &:hover {
+      background-color: var(--wa-color-surface-lowered);
+      color: var(--wa-color-text-normal);
+    }
+
+    &:active {
+      background-color: var(--wa-color-neutral-fill-quiet);
+      color: var(--wa-color-text-normal);
+    }
 
     &:first-of-type {
       border-left: none;
@@ -224,6 +274,10 @@
       z-index: 3;
       outline: var(--wa-focus-ring);
     }
+
+    @media (prefers-reduced-motion: reduce) {
+      transition: none;
+    }
   }
 
   .code-example-pen {
@@ -236,4 +290,37 @@
     height: 1em;
     vertical-align: -2px;
   }
+}
+
+/* The preview color scheme and direction buttons hug their icon instead of stretching like the text buttons */
+.code-example-buttons .code-example-theme,
+.code-example-buttons .code-example-dir {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  min-inline-size: 2.25rem;
+}
+
+/* The visible icon shows the scheme the preview is displayed in.
+   Effective dark = explicit wa-dark, or page dark with no explicit wa-light. */
+.code-example-theme .code-example-theme-dark,
+.code-example:has(.code-example-preview.wa-dark) .code-example-theme .code-example-theme-light,
+html.wa-dark .code-example:not(:has(.code-example-preview.wa-light)) .code-example-theme .code-example-theme-light {
+  display: none;
+}
+
+.code-example:has(.code-example-preview.wa-dark) .code-example-theme .code-example-theme-dark,
+html.wa-dark .code-example:not(:has(.code-example-preview.wa-light)) .code-example-theme .code-example-theme-dark {
+  display: inline-flex;
+}
+
+/* The visible icon shows the current text direction of the preview content */
+.code-example-dir .code-example-dir-rtl,
+.code-example:has(.code-example-content[dir='rtl']) .code-example-dir .code-example-dir-ltr {
+  display: none;
+}
+
+.code-example:has(.code-example-content[dir='rtl']) .code-example-dir .code-example-dir-rtl {
+  display: inline-flex;
 }

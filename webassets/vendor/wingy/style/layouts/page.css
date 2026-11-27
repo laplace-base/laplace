@@ -1,23 +1,73 @@
 .page {
+  /* The responsive layout is driven by container queries on the page itself, not by
+   * media queries on the viewport: what matters is how wide the page is, which is
+   * what a page laid out inside a narrower column actually has to respond to. The
+   * queries live in the stylesheet `Page` renders, because the breakpoint is set per
+   * page; everything below is the wide default they override. */
+  container-type: inline-size;
+  container-name: page;
+
   --main-width: 1fr;
   --menu-width: 15rem;
   --aside-width: 15rem;
   --footer-height: 228px;
-  --page-scroll-margin-top: calc(var(--page-header-height, 0px) + 0.5em);
-}
 
-@media screen and (max-width: 920px) {
-  .page {
-    --menu-width: auto;
-    --aside-width: auto;
+  /* Read by the sticky-header offset rule in common/layers.css. */
+  --scroll-margin-top: calc(var(--page-header-height, 0px) + 0.5em);
+
+  .page-menu {
+    border-inline-end: var(--wa-border-width-s) var(--wa-border-style) var(--wa-color-surface-border);
   }
 }
 
-@media screen and (min-width: 920px) {
-  .page {
-    .page-menu {
-      border-inline-end: var(--wa-border-width-s) var(--wa-border-style) var(--wa-color-surface-border);
-    }
+/* The sticky-header offset is for the content scrolling under the header. The
+ * header, the menu and the aside are sticky and the dialogs are in the top
+ * layer, so the header never hides them; with the offset, focusing an element
+ * near their top (Tab through the header) would scroll the page toward the top
+ * on every move, as the page scrolling never moves the sticky element itself. */
+.page :is(.page-header, .page-menu, .page-aside, dialog) *,
+.page > header *,
+.page-body > aside * {
+  scroll-margin-top: 0;
+}
+
+/* Shown only once the page has collapsed, by the rendered stylesheet. */
+.page-navigation-toggle {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  padding: 0 0.75em;
+  height: var(--wa-form-control-height);
+  border: none;
+  border-radius: var(--wa-form-control-border-radius);
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.page-navigation-toggle:focus {
+  outline: none;
+}
+
+.page-navigation-toggle:focus-visible {
+  outline: var(--wa-focus-ring);
+  outline-offset: var(--wa-focus-ring-offset);
+}
+
+@media (hover: hover) {
+  .page-navigation-toggle:hover {
+    background-color: var(--wa-color-neutral-fill-quiet);
+  }
+}
+
+/* The menu content keeps its own borders on desktop; inside the drawer they would
+ * draw a second edge alongside the panel's. */
+.page-navigation-drawer {
+  --size: 18rem;
+
+  .page-menu-nav {
+    border-inline-end: none;
   }
 }
 
@@ -101,10 +151,6 @@
     background-color: var(--wa-color-surface-lowered);
     font-size: var(--wa-font-size-s);
   }
-}
-
-.page :is(*, *:after, *:before) {
-  scroll-margin-top: var(--page-scroll-margin-top);
 }
 
 .wa-flank {

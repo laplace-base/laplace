@@ -2,17 +2,29 @@
 
 @import url("components/badge.css");
 @import url("components/button.css");
+@import url("components/button_group.css");
 @import url("components/callout.css");
+@import url("components/checkbox.css");
+@import url("components/checkbox_group.css");
 @import url("components/copy_button.css");
 @import url("components/dropdown.css");
 @import url("components/head.css");
 @import url("components/input.css");
+@import url("components/radio.css");
+@import url("components/radio_group.css");
+@import url("components/rating.css");
 @import url("components/select.css");
+@import url("components/slider.css");
 @import url("components/switch.css");
 @import url("components/tag.css");
+@import url("components/textarea.css");
 @import url("components/tooltip.css");
 
+@import url("layouts/accordion.css");
+@import url("layouts/card.css");
 @import url("layouts/code_example.css");
+@import url("layouts/details.css");
+@import url("layouts/dialog.css");
 @import url("layouts/divider.css");
 @import url("layouts/drawer.css");
 @import url("layouts/page.css");
@@ -21,12 +33,16 @@
 @import url("helpers/popup.css");
 
 @import url("utils/icon.css");
+@import url("utils/scroll_lock.css");
 
 html {
   scroll-behavior: smooth;
 }
 
-[hidden] {
+/* `hidden="until-found"` is left to the browser: it hides the content with
+ * `content-visibility`, so a search in the page can still find and reveal it
+ * (and browsers without support treat it as plain `hidden`). */
+[hidden]:not([hidden='until-found' i]) {
   display: none !important;
 }
 

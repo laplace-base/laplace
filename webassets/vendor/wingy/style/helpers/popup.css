@@ -27,10 +27,44 @@
 }
 
 .popup > .popup-body {
-  position: fixed;
+  /* Positioned in document coordinates, so the browser scrolls it with the page;
+   * `popup::place` switches to viewport coordinates (and to `fixed` through
+   * `.fixed-strategy`) when the browser has no popover support. */
+  position: absolute;
   isolation: isolate;
   max-width: var(--auto-size-available-width, none);
   max-height: var(--auto-size-available-height, none);
+}
+
+/* The popup body and the dropdown submenus are manual popovers, so they are
+ * painted in the top layer, above any stacking context of the page. Clear the
+ * styles the user agent gives `[popover]`: the selector carries no specificity,
+ * so it only beats the user agent, never the component styles. */
+:where(.popup-body[popover], .dropdown-submenu[popover]) {
+  inset: auto;
+  margin: unset;
+  padding: unset;
+  width: unset;
+  height: unset;
+  border: unset;
+  background: unset;
+  color: unset;
+  overflow: unset;
+}
+
+/* The sticky-header offset (`scroll-margin-top` in common/layers.css) is for
+ * the page content. A popup is painted in the top layer, above the header, so
+ * nothing in it is hidden by the header: without this, a scrolling focus
+ * (Tab, `autofocus`, a plain `focus()`) on an element near the top of a popup
+ * opened from the header would scroll the page. The components' own focus
+ * management doesn't scroll the page anyway (`util::focus`). */
+.popup-body,
+.popup-body * {
+  scroll-margin-top: 0;
+}
+
+.popup > .popup-body.fixed-strategy {
+  position: fixed;
 }
 
 .popup:not(.active) > .popup-body {
