@@ -18,6 +18,11 @@
   --line-length-none: none;
 }
 
+.page {
+  --menu-width: 0px;
+  --aside-width: 0px;
+}
+
 .main-content {
   max-width: var(--content-width-l);
   padding: var(--wa-space-xl);
@@ -36,4 +41,21 @@
 
 .lapp-action-hidden {
   visibility: hidden;
+}
+
+.lapp-settings {
+  padding-bottom: var(--wa-space-s);
+}
+
+.lapp-settings-label {
+  color: var(--wa-color-text-quiet);
+}
+
+.checkbox-group > .label {
+  float: inline-start;
+  inline-size: 100%;
+}
+
+.checkbox-group-items {
+  clear: both;
 }

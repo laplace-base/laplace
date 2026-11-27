@@ -90,27 +90,30 @@ impl HttpAccess {
 
     /// The closest entry of `host:port` and its methods, whatever the order of the entries.
     fn host_match(&self, host: &str, port: u16, default_port: u16) -> Option<(HostMatch, &HttpMethods)> {
-        match &self.hosts {
-            EffectiveHosts::All(methods) => Some((HostMatch::All, methods)),
-            EffectiveHosts::List(entries) => entries
-                .iter()
-                .filter_map(|entry| {
-                    let matched = match &entry.target {
-                        HostTarget::Host(entry) => entry_match(entry, host, port, default_port)?,
-                        HostTarget::Network { network, ports } => {
-                            // A network matches an address as it is, never a name: a name may resolve
-                            // to another address when connecting.
-                            let ip = host.parse::<IpAddr>().ok()?;
-                            if ports.as_ref().is_some_and(|ports| !ports.contains(&port)) {
-                                return None;
-                            }
-                            HostMatch::Network(network.matches(ip)?)
-                        },
-                    };
-                    Some((matched, &entry.methods))
-                })
-                .max_by_key(|(matched, _)| *matched),
-        }
+        let (entries, any) = match &self.hosts {
+            EffectiveHosts::All { methods, entries } => (entries, Some(methods)),
+            EffectiveHosts::List(entries) => (entries, None),
+        };
+
+        entries
+            .iter()
+            .filter_map(|entry| {
+                let matched = match &entry.target {
+                    HostTarget::Host(entry) => entry_match(entry, host, port, default_port)?,
+                    HostTarget::Network { network, ports } => {
+                        // A network matches an address as it is, never a name: a name may resolve
+                        // to another address when connecting.
+                        let ip = host.parse::<IpAddr>().ok()?;
+                        if ports.as_ref().is_some_and(|ports| !ports.contains(&port)) {
+                            return None;
+                        }
+                        HostMatch::Network(network.matches(ip)?)
+                    },
+                };
+                Some((matched, &entry.methods))
+            })
+            .max_by_key(|(matched, _)| *matched)
+            .or_else(|| any.map(|methods| (HostMatch::All, methods)))
     }
 
     /// The timeouts of the guest, none longer than that of the manifest.
@@ -260,7 +263,10 @@ mod tests {
     }
 
     fn all() -> EffectiveHosts {
-        EffectiveHosts::All(HttpMethods::All)
+        EffectiveHosts::All {
+            methods: HttpMethods::All,
+            entries: Vec::new(),
+        }
     }
 
     fn list(hosts: &[&str]) -> EffectiveHosts {
@@ -414,6 +420,28 @@ mod tests {
     }
 
     #[test]
+    fn any_host_keeps_the_methods_of_the_entries() {
+        let access = access(EffectiveHosts::All {
+            methods: HttpMethods::List(vec![Get]),
+            entries: vec![
+                EffectiveHost {
+                    target: HostTarget::Host("upload.example.org".into()),
+                    methods: HttpMethods::List(vec![Post]),
+                },
+                network("loopback", Some(&[8080])),
+            ],
+        });
+
+        assert_eq!(check(&access, "POST", "https://upload.example.org/"), Ok(false));
+        assert!(check(&access, "GET", "https://upload.example.org/").is_err());
+        assert_eq!(check(&access, "GET", "https://other.org/"), Ok(true));
+        assert!(check(&access, "POST", "https://other.org/").is_err());
+        // The network of the manifest lets the local address through, any host does not.
+        assert_eq!(check(&access, "GET", "http://127.0.0.1:8080/"), Ok(false));
+        assert!(check(&access, "GET", "https://192.168.1.1/").is_err());
+    }
+
+    #[test]
     fn no_permission_no_requests() {
         let access = HttpAccess {
             permitted: false,
@@ -424,7 +452,10 @@ mod tests {
 
     #[test]
     fn methods_of_the_manifest_only() {
-        let access = access(EffectiveHosts::All(HttpMethods::List(vec![Get])));
+        let access = access(EffectiveHosts::All {
+            methods: HttpMethods::List(vec![Get]),
+            entries: Vec::new(),
+        });
         assert!(check(&access, "GET", "https://example.org/").is_ok());
         assert!(check(&access, "POST", "https://example.org/").is_err());
     }

@@ -5,7 +5,7 @@ use serde_with::skip_serializing_none;
 
 use crate::lapp::access::{BackPermission, FrontPermission, Permission};
 use crate::lapp::network::Network;
-use crate::lapp::update::UpdateQuery;
+use crate::lapp::update::{HttpHostUpdate, UpdateQuery};
 
 pub mod access;
 #[cfg(feature = "io")]
@@ -168,6 +168,14 @@ pub struct HttpSettings {
 }
 
 impl HttpSettings {
+    /// The hosts that `side` asks for, and whether the user may name others.
+    pub fn hosts(&self, side: LappSide) -> (&HttpHosts, bool) {
+        match side {
+            LappSide::Front => (&self.front.hosts, self.front.user_hosts),
+            LappSide::Back => (&self.back.hosts, self.back.user_hosts),
+        }
+    }
+
     pub const fn new() -> Self {
         Self {
             front: FrontHttpSettings::new(),
@@ -273,7 +281,12 @@ pub struct HttpHostsSettings {
 /// asks for and the user allows, narrowed by the user.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum EffectiveHosts {
-    All(HttpMethods),
+    /// Any host, with `methods`; the `entries` of the manifest keep their own methods, as the closer
+    /// entries of a host.
+    All {
+        methods: HttpMethods,
+        entries: Vec<EffectiveHost>,
+    },
     List(Vec<EffectiveHost>),
 }
 
@@ -293,24 +306,34 @@ impl EffectiveHosts {
     /// The methods of a host are its own of the manifest, or `default`, narrowed by those of the
     /// user; a network of the user is of the manifest if it lies inside one of it, with its ports. A
     /// host the manifest does not list is allowed only with `user_hosts`, which `"all"` of the
-    /// manifest implies; `"all"` of the user is every entry of the manifest.
+    /// manifest implies. `"all"` of the user is any host if the manifest asks for `"all"` or has
+    /// `user_hosts`, and every entry of the manifest otherwise.
     pub fn resolve(requested: &HttpHosts, user_hosts: bool, default: &HttpMethods, allowed: &HttpHosts) -> Self {
         let narrowed = |methods: &HttpMethods, entry: &HttpHostEntry| match &entry.methods {
             Some(narrowing) => methods.intersect(narrowing),
             None => methods.clone(),
         };
 
+        let requested_entries = |requested: &[HttpHostEntry]| {
+            requested
+                .iter()
+                .map(|entry| EffectiveHost {
+                    target: entry.target.clone(),
+                    methods: entry.methods.clone().unwrap_or_else(|| default.clone()),
+                })
+                .collect()
+        };
+
         match (requested, allowed) {
-            (HttpHosts::All, HttpHosts::All) => Self::All(default.clone()),
-            (HttpHosts::List(requested), HttpHosts::All) => Self::List(
-                requested
-                    .iter()
-                    .map(|entry| EffectiveHost {
-                        target: entry.target.clone(),
-                        methods: entry.methods.clone().unwrap_or_else(|| default.clone()),
-                    })
-                    .collect(),
-            ),
+            (HttpHosts::All, HttpHosts::All) => Self::All {
+                methods: default.clone(),
+                entries: Vec::new(),
+            },
+            (HttpHosts::List(requested), HttpHosts::All) if user_hosts => Self::All {
+                methods: default.clone(),
+                entries: requested_entries(requested),
+            },
+            (HttpHosts::List(requested), HttpHosts::All) => Self::List(requested_entries(requested)),
             (requested, HttpHosts::List(allowed)) => Self::List(
                 allowed
                     .iter()
@@ -469,6 +492,14 @@ impl HostTarget {
                     }
             },
             _ => false,
+        }
+    }
+
+    /// Whether both are the entry of the same host, or of the same network and ports.
+    pub fn is_same(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Host(host), Self::Host(other)) => host.eq_ignore_ascii_case(other),
+            (this, other) => this == other,
         }
     }
 
@@ -672,6 +703,13 @@ impl GossipsubSettings {
         let Self { addr, dial_ports } = self;
         addr.is_empty() && dial_ports.is_empty()
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LappSide {
+    Front,
+    Back,
 }
 
 #[derive(Debug, Default, Clone, Deserialize, Serialize)]
@@ -878,7 +916,129 @@ impl LappUserSettings {
             query.deny_permission = None;
         }
 
+        if let Some(update) = &query.allow_http_host
+            && !self.allow_http_host(update, manifest)
+        {
+            query.allow_http_host = None;
+        }
+
+        if let Some(update) = &query.deny_http_host
+            && !self.deny_http_host(update, manifest)
+        {
+            query.deny_http_host = None;
+        }
+
         query
+    }
+
+    fn allowed_hosts_mut(&mut self, side: LappSide) -> &mut HttpHosts {
+        match side {
+            LappSide::Front => &mut self.allowed.network.http.front.hosts,
+            LappSide::Back => &mut self.allowed.network.http.back.hosts,
+        }
+    }
+
+    /// Allows the host entry of `update`, or replaces the one of the same host or network; `"all"`
+    /// only if the manifest asks for it. An entry outside of the manifest needs its `user_hosts`, and
+    /// a front entry is a host without methods. Whether anything has changed.
+    pub fn allow_http_host(&mut self, update: &HttpHostUpdate, manifest: &LappManifestSettings) -> bool {
+        let (required_hosts, required_user_hosts) = manifest.required.network.http.hosts(update.side);
+        let allowed_hosts = self.allowed_hosts_mut(update.side);
+
+        // "all" of the user is any host with "all" or `user_hosts` of the manifest.
+        let any_host = required_user_hosts || matches!(required_hosts, HttpHosts::All);
+
+        let Some(entry) = &update.entry else {
+            if !any_host || *allowed_hosts == HttpHosts::All {
+                return false;
+            }
+            *allowed_hosts = HttpHosts::All;
+            return true;
+        };
+
+        if update.side == LappSide::Front && (entry.methods.is_some() || entry.host().is_none()) {
+            return false;
+        }
+        let permitted = match required_hosts {
+            HttpHosts::All => true,
+            HttpHosts::List(asked) => {
+                required_user_hosts || asked.iter().any(|asked| entry.target.is_within(&asked.target))
+            },
+        };
+        if !permitted {
+            return false;
+        }
+
+        if *allowed_hosts == HttpHosts::All {
+            // Any host has every entry already.
+            if any_host {
+                return false;
+            }
+            // "all" is every entry of the manifest: it turns into them only if one of them changes,
+            // so that an unchanged "all" still takes the entries of a newer manifest.
+            let HttpHosts::List(asked) = required_hosts else {
+                return false;
+            };
+            if asked
+                .iter()
+                .any(|asked| asked.target.is_same(&entry.target) && asked == entry)
+            {
+                return false;
+            }
+            *allowed_hosts = required_hosts.clone();
+        }
+        let HttpHosts::List(entries) = allowed_hosts else {
+            return false;
+        };
+
+        match entries.iter_mut().find(|allowed| allowed.target.is_same(&entry.target)) {
+            Some(existing) if existing == entry => false,
+            Some(existing) => {
+                *existing = entry.clone();
+                true
+            },
+            None => {
+                entries.push(entry.clone());
+                true
+            },
+        }
+    }
+
+    /// Denies the host entry of `update` — the one of the same host or network — or `"all"`.
+    /// Whether anything has changed.
+    pub fn deny_http_host(&mut self, update: &HttpHostUpdate, manifest: &LappManifestSettings) -> bool {
+        let (requested, user_hosts) = manifest.required.network.http.hosts(update.side);
+        let allowed = self.allowed_hosts_mut(update.side);
+
+        let Some(entry) = &update.entry else {
+            if *allowed != HttpHosts::All {
+                return false;
+            }
+            *allowed = HttpHosts::new();
+            return true;
+        };
+
+        if *allowed == HttpHosts::All {
+            // One host is not denied of any host: "all" is to be denied as a whole then.
+            if user_hosts {
+                return false;
+            }
+            let HttpHosts::List(asked) = requested else {
+                return false;
+            };
+            // "all" turns into the entries of the manifest only if one of them goes.
+            if !asked.iter().any(|asked| asked.target.is_same(&entry.target)) {
+                return false;
+            }
+            *allowed = requested.clone();
+        }
+        let HttpHosts::List(entries) = allowed else {
+            return false;
+        };
+
+        let before = entries.len();
+        entries.retain(|allowed| !allowed.target.is_same(&entry.target));
+        entries.len() != before
     }
 
     pub fn is_allowed(&self, permission: Permission) -> bool {
@@ -1285,10 +1445,17 @@ mod tests {
         let resolve =
             |user_hosts, allowed: &HttpHosts| EffectiveHosts::resolve(&requested, user_hosts, &default, allowed);
 
-        // "all" of the user is every host of the manifest, not any host.
+        // "all" of the user is every host of the manifest, and any host with `user_hosts`, the entries
+        // of the manifest keeping their methods.
         let all = effective(&[("a.org", methods(&[Get])), ("b.org", methods(&[Get, Post]))]);
         assert_eq!(resolve(false, &HttpHosts::All), all);
-        assert_eq!(resolve(true, &HttpHosts::All), all);
+        let EffectiveHosts::List(entries) = all else {
+            panic!("not a list");
+        };
+        assert_eq!(resolve(true, &HttpHosts::All), EffectiveHosts::All {
+            methods: methods(&[Get]),
+            entries,
+        });
 
         let allowed = HttpHosts::List(vec!["B.org".into(), entry("a.org", &[Post]), "c.org".into()]);
         assert_eq!(
@@ -1310,7 +1477,10 @@ mod tests {
 
         // "all" of the manifest lets the user name any host, and "all" itself.
         let any = |allowed: &HttpHosts| EffectiveHosts::resolve(&HttpHosts::All, false, &default, allowed);
-        assert_eq!(any(&HttpHosts::All), EffectiveHosts::All(methods(&[Get])));
+        assert_eq!(any(&HttpHosts::All), EffectiveHosts::All {
+            methods: methods(&[Get]),
+            entries: Vec::new(),
+        });
         assert_eq!(
             any(&HttpHosts::List(vec!["z.org".into()])),
             effective(&[("z.org", methods(&[Get]))])

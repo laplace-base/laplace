@@ -9,7 +9,7 @@ use laplace_common_api::http::{Request, StatusCode};
 use laplace_settings::laplace::LappsSettings;
 use laplace_settings::lapp::access::{FrontPermission, Permission};
 use laplace_settings::lapp::update::UpdateQuery;
-use laplace_settings::lapp::{LappUserSettings, MAIN_NAME, VENDOR_NAME};
+use laplace_settings::lapp::{LappSide, LappUserSettings, MAIN_NAME, VENDOR_NAME};
 
 const MANIFEST: &str = r#"
 [application]
@@ -249,7 +249,7 @@ fn disabling_stops_the_lapp() {
     assert!(state.lapps.is_running("echo"));
 
     let query = UpdateQuery::new("echo").enabled(false);
-    assert_eq!(state.lapps.update_lapp(query.clone()).unwrap(), query);
+    assert_eq!(state.lapps.update_lapp(query.clone()).unwrap().1, query);
 
     assert!(!state.lapps.is_running("echo"));
     assert_eq!(fs::read_to_string(&manifest_path).unwrap(), MANIFEST);
@@ -269,7 +269,7 @@ fn revoking_invoke_back_stops_the_lapp() {
     assert!(get(&state, "echo").is_ok());
 
     let query = UpdateQuery::new("echo").deny_permission(FrontPermission::InvokeBack);
-    assert_eq!(state.lapps.update_lapp(query.clone()).unwrap(), query);
+    assert_eq!(state.lapps.update_lapp(query.clone()).unwrap().1, query);
 
     assert!(!state.lapps.is_running("echo"));
     assert!(matches!(
@@ -285,7 +285,7 @@ fn update_without_changes_keeps_everything() {
 
     assert!(get(&state, "echo").is_ok());
 
-    let updated = state
+    let (_info, updated) = state
         .lapps
         .update_lapp(
             UpdateQuery::new("echo")
@@ -1067,4 +1067,24 @@ fn stop_lapp_stops_the_backend_and_keeps_the_decisions() {
     let front_only = state.lapps.stop_lapp("front-only").unwrap().info("front-only");
     assert!(!front_only.has_backend && !front_only.is_running);
     assert!(matches!(state.lapps.stop_lapp("missing"), Err(LappError::NotFound(_))));
+}
+
+#[test]
+fn back_hosts_change_stops_the_backend() {
+    let manifest = "[application]\ntitle = \"Test\"\n\n[required.permissions]\nfront = [\"invoke_back\"]\nback = \
+                    [\"http\"]\n\n[required.network.http.back]\nhosts = [\"api.org\"]\n";
+    let fixture = Fixture::new("hosts-update").lapp("echo", manifest, true, None);
+    let state = fixture.state();
+    assert!(get(&state, "echo").is_ok());
+
+    let query = UpdateQuery::new("echo").allow_http_host(LappSide::Back, Some("api.org".into()));
+    assert!(state.lapps.update_lapp(query).unwrap().1.is_applied());
+    assert!(!state.lapps.is_running("echo"));
+
+    let config = fs::read_to_string(fixture.settings().user_config_path("echo")).unwrap();
+    assert!(config.contains("api.org"), "{config}");
+    assert_eq!(
+        fs::read_to_string(fixture.settings().manifest_path("echo")).unwrap(),
+        manifest
+    );
 }

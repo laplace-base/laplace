@@ -2,7 +2,7 @@ use std::fmt::Display;
 
 use laplace_settings::lapp::access::{FrontPermission, Permission};
 use laplace_settings::lapp::update::UpdateQuery;
-use laplace_settings::lapp::{self, LappInfo};
+use laplace_settings::lapp::{self, LappInfo, LappSide};
 use tauri::webview::{DownloadEvent, NewWindowResponse, PageLoadEvent};
 use tauri::{AppHandle, Manager as _, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
@@ -50,31 +50,38 @@ pub async fn update_lapp(
     app: AppHandle,
     webview_window: WebviewWindow,
     query: UpdateQuery,
-) -> Result<UpdateQuery, String> {
+) -> Result<LappInfo, String> {
     require_launcher(webview_window.label(), "update_lapp").map_err(reject)?;
     let handle = app.clone();
-    let updated = tauri::async_runtime::spawn_blocking(move || handle.state::<State>().lapps.update_lapp(query))
-        .await
-        .map_err(|err| reject(format!("The lapp update task has failed: {err}")))?
-        .map_err(reject)?;
+    let (lapp_info, updated) = tauri::async_runtime::spawn_blocking(move || {
+        handle
+            .state::<State>()
+            .lapps
+            .update_lapp(query)
+            .map(|(lapp, updated)| (lapp.info(&updated.lapp_name), updated))
+    })
+    .await
+    .map_err(|err| reject(format!("The lapp update task has failed: {err}")))?
+    .map_err(reject)?;
 
     // The policy of a page is fixed when it loads, so an open window takes the new one on reload.
-    let changes_csp = [updated.allow_permission, updated.deny_permission]
-        .into_iter()
-        .flatten()
-        .any(|permission| {
-            matches!(
-                permission,
-                Permission::Front(FrontPermission::Http | FrontPermission::Websocket)
-            )
-        });
+    let changes_csp = updated.changes_hosts_of(LappSide::Front)
+        || [updated.allow_permission, updated.deny_permission]
+            .into_iter()
+            .flatten()
+            .any(|permission| {
+                matches!(
+                    permission,
+                    Permission::Front(FrontPermission::Http | FrontPermission::Websocket)
+                )
+            });
     if changes_csp && let Some(window) = app.get_webview_window(&updated.lapp_name) {
         window
             .reload()
             .unwrap_or_else(|err| log::warn!("Failed to reload the window of lapp '{}': {err}", updated.lapp_name));
     }
 
-    Ok(updated)
+    Ok(lapp_info)
 }
 
 /// Runs off the main thread: it waits for a call in progress to stop the backend.

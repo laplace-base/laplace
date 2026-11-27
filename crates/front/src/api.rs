@@ -1,6 +1,7 @@
 use laplace_front_api::http::Error;
 use laplace_front_api::{invoke_without_args, try_invoke};
 use laplace_settings::lapp::LappInfo;
+use laplace_settings::lapp::update::UpdateQuery;
 use serde::Serialize;
 use wasm_bindgen::JsValue;
 
@@ -23,6 +24,17 @@ pub async fn get_lapps() -> Result<Vec<LappInfo>, Error> {
 pub async fn open_lapp(name: &str) -> Result<(), Error> {
     try_invoke("open_lapp", serde_wasm_bindgen::to_value(&NameArgs { name })?).await?;
     Ok(())
+}
+
+#[derive(Serialize)]
+struct UpdateArgs<'a> {
+    query: &'a UpdateQuery,
+}
+
+/// Changes the user decisions about a lapp; the lapp as it is after.
+pub async fn update_lapp(query: &UpdateQuery) -> Result<LappInfo, Error> {
+    let info = try_invoke("update_lapp", serde_wasm_bindgen::to_value(&UpdateArgs { query })?).await?;
+    Ok(serde_wasm_bindgen::from_value(info)?)
 }
 
 /// Stops the backend of the lapp `name`; its window, if open, stays.

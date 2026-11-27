@@ -3,8 +3,12 @@ import define_client_router_ext from '/vendor/htmx/client-router.ext.js';
 
 await init();
 
+// The values of the form or of `hx-vals` of the element go to the router as a JSON object.
 async function router(path, event) {
-    return await wasm.route(path);
+    const params = event.detail.formData
+        ? Object.fromEntries(event.detail.formData)
+        : { ...event.detail.parameters };
+    return await wasm.route(path, JSON.stringify(params));
 }
 define_client_router_ext(htmx, null, "/api", router);
 
@@ -16,6 +20,9 @@ root.insertBefore(html_fragment, root.firstChild);
 htmx.process(root);
 
 wasm.init();
+
+// The components of every swapped-in content need their client-side setup.
+document.body.addEventListener('htmx:afterSettle', () => wasm.reinit());
 
 // The lapps change while the launcher is away: windows open, backends start on requests.
 const refresh = () => htmx.trigger(document.body, 'refresh-lapps');

@@ -12,10 +12,14 @@ use wingy_hypertext::layout::page::{Page, PageBody};
 use wingy_hypertext::link::LinkSetters;
 use wingy_hypertext::link::Target::*;
 use wingy_hypertext::variant::Variant::*;
+use wingy_hypertext_web::component::callout::listen_close_callout;
+use wingy_hypertext_web::component::checkbox::init_checkboxes;
+use wingy_hypertext_web::layout::details::{init_details, listen_details};
 use wingy_hypertext_web::{init_page_element, listen_click_actions};
 
 mod api;
 mod lapps;
+mod settings;
 
 #[wasm_bindgen]
 pub fn init() {
@@ -23,12 +27,23 @@ pub fn init() {
 
     init_page_element();
     listen_click_actions();
+    listen_close_callout();
+    listen_details();
+    reinit();
+}
+
+/// Initializes the components of the content htmx has swapped in: run after every settle.
+#[wasm_bindgen]
+pub fn reinit() {
+    init_checkboxes();
+    init_details();
 }
 
 /// Answers an htmx request of the launcher page.
 #[wasm_bindgen]
-pub async fn route(path: &str) -> String {
-    match lapps::route(path).await {
+pub async fn route(path: &str, params: &str) -> String {
+    let params = serde_json::from_str(params).unwrap_or_default();
+    match lapps::route(path, &params).await {
         Some(html) => html,
         None => {
             log::error!("Unknown route '{path}'");

@@ -23,7 +23,7 @@ pub fn policy(lapp_name: &str, permissions: &PermissionsSettings, hosts: &Effect
         }
 
         match hosts {
-            EffectiveHosts::All(_) => sources.push_str(&format!(" {scheme}:")),
+            EffectiveHosts::All { .. } => sources.push_str(&format!(" {scheme}:")),
             EffectiveHosts::List(hosts) => {
                 for host in hosts.iter().filter_map(|entry| entry.host()) {
                     if is_valid_host(host) {
@@ -100,7 +100,10 @@ mod tests {
         let policy = policy(
             "echo",
             &permissions(&[FrontPermission::InvokeBack]),
-            &EffectiveHosts::All(HttpMethods::All),
+            &EffectiveHosts::All {
+                methods: HttpMethods::All,
+                entries: Vec::new(),
+            },
         );
 
         assert_eq!(
@@ -153,11 +156,10 @@ mod tests {
 
     #[test]
     fn http_with_all_hosts_opens_https() {
-        let policy = policy(
-            "echo",
-            &permissions(&[FrontPermission::Http]),
-            &EffectiveHosts::All(HttpMethods::All),
-        );
+        let policy = policy("echo", &permissions(&[FrontPermission::Http]), &EffectiveHosts::All {
+            methods: HttpMethods::All,
+            entries: Vec::new(),
+        });
 
         assert!(directive(&policy, "connect-src").ends_with(" https:"));
         assert!(directive(&policy, "img-src").ends_with(" https:"));

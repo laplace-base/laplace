@@ -7,7 +7,7 @@ use std::{fs, thread};
 use anyhow::anyhow;
 use laplace_settings::laplace::LappsSettings;
 use laplace_settings::lapp::update::UpdateQuery;
-use laplace_settings::lapp::{self, LappInfo};
+use laplace_settings::lapp::{self, LappInfo, LappSide};
 use wasmtime::component::{HasSelf, Linker};
 use wasmtime::{Config, Engine};
 
@@ -196,7 +196,7 @@ impl LappsManager {
     ///
     /// Disabling the lapp or changing its permissions stops its running backend; the next one is
     /// started as usual, on the first request.
-    pub fn update_lapp(&self, query: UpdateQuery) -> LappResult<UpdateQuery> {
+    pub fn update_lapp(&self, query: UpdateQuery) -> LappResult<(&Lapp, UpdateQuery)> {
         let name = &query.lapp_name;
         let lapp = self.lapp(name).ok_or_else(|| LappError::NotFound(name.clone()))?;
 
@@ -215,14 +215,16 @@ impl LappsManager {
             updated
         };
 
-        let stops =
-            updated.enabled == Some(false) || updated.allow_permission.is_some() || updated.deny_permission.is_some();
+        let stops = updated.enabled == Some(false)
+            || updated.allow_permission.is_some()
+            || updated.deny_permission.is_some()
+            || updated.changes_hosts_of(LappSide::Back);
 
         if stops && lapp.lock_instance().take().is_some() {
             log::debug!("Stop lapp '{}'", lapp.manifest_settings.lapp_name);
         }
 
-        Ok(updated)
+        Ok((lapp, updated))
     }
 
     pub fn restart_lapp(&self, name: &str) -> LappResult<()> {

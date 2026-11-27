@@ -129,8 +129,7 @@ pub fn render_root() -> String {
                 <main class="main-content">
                     (main_section())
                 </main>
-                <aside>
-                </aside>
+                <aside></aside>
             </PageBody>
         </Page>
     }

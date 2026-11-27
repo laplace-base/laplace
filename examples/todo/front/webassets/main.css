@@ -18,6 +18,11 @@
   --line-length-none: none;
 }
 
+.page {
+  --menu-width: 0px;
+  --aside-width: 0px;
+}
+
 .main-content {
   max-width: var(--content-width-l);
   padding: var(--wa-space-xl);
