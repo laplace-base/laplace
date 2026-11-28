@@ -119,6 +119,7 @@ fn start(lang: String, lapps: LappsManager, assets: FsStoredAssets) {
             api::laplace::open_lapp,
             api::laplace::stop_lapp,
             api::http::handle_http,
+            api::http::request_lapp,
             api::channel::subscribe,
             api::channel::send_to_back,
         ])

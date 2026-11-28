@@ -41,6 +41,13 @@ pub enum LappError {
     #[error("Lapp '{0}' takes no messages of its frontend")]
     NoMessageHandler(String),
 
+    #[error("Lapp '{caller}' is denied the request to lapp '{target}': {reason}")]
+    LappRequestDenied {
+        caller: String,
+        target: String,
+        reason: String,
+    },
+
     #[error("Lapp '{name}' did not handle the request in {timeout_ms} ms")]
     Timeout { name: String, timeout_ms: u64 },
 

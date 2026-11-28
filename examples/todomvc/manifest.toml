@@ -1,0 +1,13 @@
+[application]
+title = "TodoMVC"
+version = "0.1.0"
+description = "TodoMVC in vanilla JS on the backend of the Todo lapp"
+tags = ["example", "todo"]
+
+# A frontend only: the tasks are those of the Todo lapp, which its frontend asks for.
+[required.permissions]
+front = ["lapps_outgoing"]
+
+[[required.lapp_requests]]
+lapp_name = "todo"
+outgoing = [{ methods = ["get", "post"], request = "/todo/api/*" }]

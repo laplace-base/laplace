@@ -46,10 +46,10 @@ macro_rules! control {
 pub fn query(name: &str, params: &HashMap<String, String>) -> Result<UpdateQuery, String> {
     let param = |key: &str| params.get(key).map(String::as_str).unwrap_or_default();
     let checked = params.contains_key("value");
-    let half = || match param("half") {
+    let side = || match param("side") {
         "front" => Ok(LappSide::Front),
         "back" => Ok(LappSide::Back),
-        half => Err(format!("Unknown half '{half}'")),
+        side => Err(format!("Unknown side '{side}'")),
     };
     let query = UpdateQuery::new(name);
 
@@ -57,7 +57,7 @@ pub fn query(name: &str, params: &HashMap<String, String>) -> Result<UpdateQuery
         "enabled" => query.enabled(checked),
         "autoload" => query.autoload(checked),
         "permission" => {
-            let permission: Permission = match half()? {
+            let permission: Permission = match side()? {
                 LappSide::Front => param("name")
                     .parse::<FrontPermission>()
                     .map_err(|err| err.to_string())?
@@ -72,22 +72,22 @@ pub fn query(name: &str, params: &HashMap<String, String>) -> Result<UpdateQuery
         "host" => {
             let entry: HttpHostEntry = serde_json::from_str(param("entry")).map_err(|err| err.to_string())?;
             if checked {
-                query.allow_http_host(half()?, Some(entry))
+                query.allow_http_host(side()?, Some(entry))
             } else {
-                query.deny_http_host(half()?, Some(entry))
+                query.deny_http_host(side()?, Some(entry))
             }
         },
-        "host_add" => query.allow_http_host(half()?, Some(new_entry(half()?, param("host"))?)),
-        "host_all" if checked => query.allow_http_host(half()?, None),
-        "host_all" => query.deny_http_host(half()?, None),
+        "host_add" => query.allow_http_host(side()?, Some(new_entry(side()?, param("host"))?)),
+        "host_all" if checked => query.allow_http_host(side()?, None),
+        "host_all" => query.deny_http_host(side()?, None),
         field => return Err(format!("Unknown setting '{field}'")),
     })
 }
 
 /// A host the user types: for the back a network (`lan`, `loopback`, a CIDR) too.
-fn new_entry(half: LappSide, text: &str) -> Result<HttpHostEntry, String> {
+fn new_entry(side: LappSide, text: &str) -> Result<HttpHostEntry, String> {
     let text = text.trim();
-    if half == LappSide::Back
+    if side == LappSide::Back
         && let Ok(network) = text.parse::<Network>()
     {
         return Ok(HttpHostEntry {
@@ -202,7 +202,7 @@ fn update_path(lapp: &LappInfo) -> String {
 }
 
 fn permission_switch(lapp: &LappInfo, permission: Permission) -> impl Renderable + '_ {
-    let (half, name) = match permission {
+    let (side, name) = match permission {
         Permission::Front(permission) => ("front", permission.as_str()),
         Permission::Back(permission) => ("back", permission.as_str()),
     };
@@ -213,7 +213,7 @@ fn permission_switch(lapp: &LappInfo, permission: Permission) -> impl Renderable
         Permission::Front(FrontPermission::InvokeBack) => "The frontend talks to its backend",
         _ => "",
     };
-    let vals = format!(r#"{{"field":"permission","half":"{half}","name":"{name}"}}"#);
+    let vals = format!(r#"{{"field":"permission","side":"{side}","name":"{name}"}}"#);
     let path = update_path(lapp);
     let target = row_selector(&lapp.name);
 
@@ -231,13 +231,13 @@ fn permission_switch(lapp: &LappInfo, permission: Permission) -> impl Renderable
     }
 }
 
-fn hosts(lapp: &LappInfo, half: LappSide) -> impl Renderable + '_ {
-    let (requested, user_hosts) = lapp.manifest_settings.required.network.http.hosts(half);
-    let allowed = match half {
+fn hosts(lapp: &LappInfo, side: LappSide) -> impl Renderable + '_ {
+    let (requested, user_hosts) = lapp.manifest_settings.required.network.http.hosts(side);
+    let allowed = match side {
         LappSide::Front => &lapp.user_settings.allowed.network.http.front.hosts,
         LappSide::Back => &lapp.user_settings.allowed.network.http.back.hosts,
     };
-    let (half_name, label_text) = match half {
+    let (side_name, label_text) = match side {
         LappSide::Front => ("front", "Frontend hosts"),
         LappSide::Back => ("back", "Backend hosts"),
     };
@@ -260,7 +260,7 @@ fn hosts(lapp: &LappInfo, half: LappSide) -> impl Renderable + '_ {
         HttpHosts::List(allowed) => allowed.iter().any(|allowed| allowed.target.is_same(&entry.target)),
     };
     let entry_vals = move |entry: &HttpHostEntry| {
-        serde_json::json!({ "field": "host", "half": half_name, "entry": serde_json::to_string(entry).unwrap_or_default() })
+        serde_json::json!({ "field": "host", "side": side_name, "entry": serde_json::to_string(entry).unwrap_or_default() })
             .to_string()
     };
     // Every entry with whether it is allowed and the values of its switch.
@@ -274,8 +274,8 @@ fn hosts(lapp: &LappInfo, half: LappSide) -> impl Renderable + '_ {
     let open = asks_all || user_hosts;
     let path = update_path(lapp);
     let target = row_selector(&lapp.name);
-    let add_vals = format!(r#"{{"field":"host_add","half":"{half_name}"}}"#);
-    let all_vals = format!(r#"{{"field":"host_all","half":"{half_name}"}}"#);
+    let add_vals = format!(r#"{{"field":"host_add","side":"{side_name}"}}"#);
+    let all_vals = format!(r#"{{"field":"host_all","side":"{side_name}"}}"#);
     let all_confirm = if allowed_all {
         "Allow only the hosts listed?"
     } else {

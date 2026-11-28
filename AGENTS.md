@@ -32,6 +32,8 @@ lapp's `handler.handle`. The Tauri window *label* is the lapp name — that is h
 | `examples/echo/{back,front}` | `echo-back`, `echo-front` | Reference lapp |
 | `examples/probe/back` | `probe-back` | Test-only back the host tests drive (loop, out of memory, `init`, output, panic, files, outgoing HTTP via `/fetch?url=…`, push via `/push` and `on_message`) |
 | `examples/todo/{back,front,common}` | `todo-back`, `todo-front`, `todo-common` | Todo lapp (TodoMVC): tasks in the lapp database (`laplace_back_api::database`); the front hands every htmx action to its wasm `router`, which calls the back and renders `#todo` anew; the host tests run the back |
+| `examples/notes/{back,front,common}` | `notes-back`, `notes-front`, `notes-common` | Notes lapp: markdown files `<name>.md` in the lapp data directory (`file_read`/`file_write`, `std::fs` on `/`); the front renders markdown with `pulldown-cmark`, HTML in notes shown as text; the host tests run the back |
+| `examples/todomvc/front` | — | TodoMVC in vanilla JS (`tastejs/todomvc` `javascript-es6`), a frontend only: `store.js` reaches the todo back through `request_lapp`; deployed by `cargo make todomvc` (`static-front`: web assets and manifest, no Rust); see its README for the user decisions both lapps need |
 | `wit/` | — | The WIT package `laplace:lapp` every lapp back is built for; the bindings are generated at compile time (`laplace-back-api`), nothing is committed |
 | `webassets/vendor` | — | Vendored htmx + wingy CSS, deployed as the `vendor` "app" |
 | `crates/app/gen/android` | — | Generated-but-committed Android Studio project (`cargo tauri android init`); `app/src/main/assets/data/` is what the app unpacks at startup |

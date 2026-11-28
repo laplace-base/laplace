@@ -1,0 +1,9 @@
+[application]
+title = "Notes"
+version = "0.1.0"
+description = "The Notes local-first web app example: markdown files in the data directory"
+tags = ["example", "notes"]
+
+[required.permissions]
+front = ["invoke_back"]
+back = ["file_read", "file_write"]

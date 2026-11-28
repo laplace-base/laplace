@@ -1088,3 +1088,126 @@ fn back_hosts_change_stops_the_backend() {
         manifest
     );
 }
+
+const CALLER_MANIFEST: &str = r#"
+[application]
+title = "Caller"
+
+[required.permissions]
+front = ["lapps_outgoing"]
+
+[[required.lapp_requests]]
+lapp_name = "echo"
+outgoing = [{ methods = ["get"], request = "/echo/api/*" }]
+"#;
+
+const CALLER_USER: &str = r#"
+[allowed.permissions]
+front = ["lapps_outgoing"]
+
+[[allowed.lapp_requests]]
+lapp_name = "echo"
+outgoing = [{ request = "/echo/api/*" }]
+"#;
+
+const CALLED_USER: &str = r#"
+[allowed.permissions]
+front = ["invoke_back"]
+back = ["lapps_incoming"]
+
+[[allowed.lapp_requests]]
+lapp_name = "caller"
+incoming = [{ request = "/echo/api/*" }]
+"#;
+
+fn lapp_request(
+    state: &State,
+    path: &str,
+    forged: Option<&str>,
+) -> Result<laplace_common_api::http::Response, HttpError> {
+    let mut request = Request::get(path).build().unwrap();
+    if let Some(forged) = forged {
+        request.headers.push(laplace_common_api::http::Header {
+            name: "X-Laplace-Lapp".into(),
+            value: forged.as_bytes().to_vec(),
+        });
+    }
+    laplace_app_lib::api::http::process_lapp_request(state, "caller", "echo", request)
+}
+
+fn caller_headers(response: &laplace_common_api::http::Response) -> Vec<String> {
+    response
+        .headers
+        .iter()
+        .filter(|header| header.name.eq_ignore_ascii_case("x-laplace-lapp"))
+        .map(|header| String::from_utf8_lossy(&header.value).into_owned())
+        .collect()
+}
+
+#[test]
+fn lapp_request_reaches_the_called_back_with_the_caller() {
+    let fixture = Fixture::new("lapp-request")
+        .lapp("caller", CALLER_MANIFEST, false, Some(CALLER_USER))
+        .lapp("echo", MANIFEST, true, Some(CALLED_USER));
+    let state = fixture.state();
+
+    let response = lapp_request(&state, "/echo/api/hello", None).unwrap();
+    assert_eq!(
+        String::from_utf8(response.body.clone()).unwrap(),
+        "Echo :////echo/api/hello"
+    );
+    assert_eq!(caller_headers(&response), ["caller"]);
+
+    // A header the caller sets itself does not pass.
+    let response = lapp_request(&state, "/echo/api/hello", Some("echo")).unwrap();
+    assert_eq!(caller_headers(&response), ["caller"]);
+}
+
+#[test]
+fn lapp_request_needs_every_agreement() {
+    let denied = |caller_manifest: &str, caller_user: &str, called_user: &str, path: &str| {
+        let fixture = Fixture::new("lapp-request-denied")
+            .lapp("caller", caller_manifest, false, Some(caller_user))
+            .lapp("echo", MANIFEST, true, Some(called_user));
+        let state = fixture.state();
+        matches!(
+            lapp_request(&state, path, None),
+            Err(HttpError::Lapp(LappError::LappRequestDenied { .. }))
+        )
+    };
+
+    let no_manifest_rule =
+        "[application]\ntitle = \"Caller\"\n\n[required.permissions]\nfront = [\"lapps_outgoing\"]\n";
+    let no_caller_rule = "[allowed.permissions]\nfront = [\"lapps_outgoing\"]\n";
+    let no_called_rule = "[allowed.permissions]\nfront = [\"invoke_back\"]\nback = [\"lapps_incoming\"]\n";
+    let no_incoming = CALLED_USER.replace("\"lapps_incoming\"", "");
+
+    assert!(!denied(CALLER_MANIFEST, CALLER_USER, CALLED_USER, "/echo/api/hello"));
+    assert!(denied(no_manifest_rule, CALLER_USER, CALLED_USER, "/echo/api/hello"));
+    assert!(denied(CALLER_MANIFEST, no_caller_rule, CALLED_USER, "/echo/api/hello"));
+    assert!(denied(CALLER_MANIFEST, CALLER_USER, no_called_rule, "/echo/api/hello"));
+    assert!(denied(CALLER_MANIFEST, CALLER_USER, &no_incoming, "/echo/api/hello"));
+    assert!(denied(CALLER_MANIFEST, CALLER_USER, CALLED_USER, "/other/api/hello"));
+}
+
+#[test]
+fn lapp_request_needs_an_enabled_called_back() {
+    let disabled = format!("[application]\nenabled = false\n{CALLED_USER}");
+    let fixture = Fixture::new("lapp-request-disabled")
+        .lapp("caller", CALLER_MANIFEST, false, Some(CALLER_USER))
+        .lapp("echo", MANIFEST, true, Some(&disabled));
+    let state = fixture.state();
+    assert!(matches!(
+        lapp_request(&state, "/echo/api/hello", None),
+        Err(HttpError::Lapp(LappError::NotEnabled(_)))
+    ));
+
+    let fixture = Fixture::new("lapp-request-no-back")
+        .lapp("caller", CALLER_MANIFEST, false, Some(CALLER_USER))
+        .lapp("echo", MANIFEST, false, Some(CALLED_USER));
+    let state = fixture.state();
+    assert!(matches!(
+        lapp_request(&state, "/echo/api/hello", None),
+        Err(HttpError::Lapp(LappError::NoBackend(_)))
+    ));
+}

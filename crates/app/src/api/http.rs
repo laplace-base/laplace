@@ -12,9 +12,23 @@ bindgen!({
     world: "back"
 });
 
-mod convert {
+pub mod convert {
     use super::http::StatusCode;
     use super::*;
+
+    pub fn to_method_name(method: &Method) -> &'static str {
+        match method {
+            Method::Get => "GET",
+            Method::Head => "HEAD",
+            Method::Post => "POST",
+            Method::Put => "PUT",
+            Method::Delete => "DELETE",
+            Method::Connect => "CONNECT",
+            Method::Options => "OPTIONS",
+            Method::Trace => "TRACE",
+            Method::Patch => "PATCH",
+        }
+    }
 
     pub fn into_wit_http_method(method: http::Method) -> Method {
         match method {
@@ -130,6 +144,23 @@ pub async fn handle_http(
         .inspect_err(|err| log::error!("{err}"))
 }
 
+/// Hands a request of the calling window to the backend of the lapp `lapp`, if both lapps agree.
+#[tauri::command]
+pub async fn request_lapp(
+    app: AppHandle,
+    webview_window: tauri::WebviewWindow,
+    lapp: String,
+    request: http::Request,
+) -> Result<http::Response, String> {
+    let caller = webview_window.label().to_owned();
+
+    tauri::async_runtime::spawn_blocking(move || process_lapp_request(&app.state::<State>(), &caller, &lapp, request))
+        .await
+        .map_err(|err| format!("The request handling task has failed: {err}"))
+        .and_then(|result| result.map_err(|err| err.to_string()))
+        .inspect_err(|err| log::error!("{err}"))
+}
+
 pub fn process_http(state: &State, lapp_name: &str, request: http::Request) -> Result<http::Response, HttpError> {
     let response = state
         .lapps
@@ -137,6 +168,23 @@ pub fn process_http(state: &State, lapp_name: &str, request: http::Request) -> R
 
     convert::from_wit_http_response(response).map_err(|error| HttpError::InvalidResponse {
         name: lapp_name.into(),
+        error,
+    })
+}
+
+/// The request of `caller` to the lapp `target`: [`request_lapp`] without Tauri.
+pub fn process_lapp_request(
+    state: &State,
+    caller: &str,
+    target: &str,
+    request: http::Request,
+) -> Result<http::Response, HttpError> {
+    let response = state
+        .lapps
+        .request_lapp(caller, target, convert::into_wit_http_request(request))?;
+
+    convert::from_wit_http_response(response).map_err(|error| HttpError::InvalidResponse {
+        name: target.into(),
         error,
     })
 }

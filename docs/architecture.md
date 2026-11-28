@@ -326,6 +326,22 @@ methods = [...] }`, без `ports` — любой порт. `lan` — частн
 `NotPermitted`), с `file_write` — `FsPerms::ReadWrite`; записи без чтения в `wasmtime-wasi` нет. Выйти
 за каталог (`..`, симлинк наружу) не даёт сам `wasmtime-wasi`.
 
+### Запросы между лаппами
+
+Фронт одного лаппа обращается к back-у другого командой `request_lapp(lapp, request)`
+(`api/http.rs`, `LappsManager::request_lapp`): вызывающий — по метке окна, запрос — тот же
+`laplace_common_api::http::Request`, что у `handle_http`. Хост пропускает его, только если согласны
+оба (`LappUserSettings::allows_outgoing` / `allows_incoming`, `docs/domain.md`): вызывающий включён,
+у него действует `lapps_outgoing` (теперь не неявное), а правило метода и пути есть и в манифесте, и в
+решении пользователя; вызываемый включён, с back-ом, у него действует `lapps_incoming` (неявное) и
+правило для этого вызывающего в решении пользователя. Иначе — `LappError::LappRequestDenied` с
+причиной. Запрос идёт в обычный `handle` вызываемого, под его блокировкой, дедлайном и лимитом
+памяти, с его данными; вызывающего он узнаёт по заголовку `x-laplace-lapp`, который ставит хост
+(`CALLER_HEADER`), — такой же заголовок вызывающего убирается. Запросов back → back пока нет:
+`lapps_outgoing` у back-а ничего не даёт. Лаунчер межлапповые правила пока не выдаёт — только файлы
+решений (`examples/todomvc/README.md`). Пример — `todomvc`: только фронт на vanilla JS
+(`cargo make todomvc`, задача `static-front` без Rust), задачи — todo.
+
 ### Канал front ↔ back
 
 Замена WebSocket старой реализации (`crates/app/src/front.rs`, `api/channel.rs`). Окно лаппа

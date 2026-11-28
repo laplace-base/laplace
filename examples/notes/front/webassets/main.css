@@ -1,0 +1,22 @@
+@import url("/vendor/wingy/style/index.css");
+
+.page {
+  --menu-width: 0px;
+  --aside-width: 0px;
+}
+
+.main-content {
+  max-width: round(up, 110ch, 1px);
+  padding: var(--wa-space-xl);
+  margin-inline: auto;
+}
+
+.note-preview,
+.note-body {
+  overflow-wrap: anywhere;
+}
+
+.note-preview > :first-child,
+.note-body > :first-child {
+  margin-block-start: 0;
+}

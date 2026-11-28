@@ -41,7 +41,7 @@
 | B7 | Push сообщений back → front и поток сообщений front → back по `websocket` | старое (WebSocket) |
 | B8 | P2P-рассылка (gossipsub) и обнаружение пиров (mDNS) по `tcp` | старое |
 | B9 | Вывод back-а (stdout/stderr) в лог платформы с пометкой лаппа | частично в старом (`inherit_stdout`) |
-| B10 | Запросы между лаппами по `lapps_incoming`/`lapps_outgoing` | новое (в старом — только настройки) |
+| B10 | Запросы между лаппами по `lapps_incoming`/`lapps_outgoing` | новое (в старом — только настройки); фронт → back — сделано (`request_lapp`) |
 
 ### Лаунчер
 

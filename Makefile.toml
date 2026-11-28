@@ -121,6 +121,10 @@ dependencies = ["build-front"]
 [tasks.front]
 dependencies = ["bundle-front", "copy-static", "deploy-front", "deploy-manifest"]
 
+[tasks.static-front]
+description = "Deploy a frontend of web assets only, without Rust code"
+dependencies = ["copy-static", "deploy-manifest"]
+
 ## --------------
 ## MARK: Manifest
 ## --------------
@@ -189,8 +193,16 @@ run_task = { name = ["front", "back"] }
 env = { APP_NAME = "todo" }
 run_task = { name = ["front", "back"] }
 
+[tasks.notes]
+env = { APP_NAME = "notes" }
+run_task = { name = ["front", "back"] }
+
+[tasks.todomvc]
+env = { APP_NAME = "todomvc" }
+run_task = { name = ["static-front"] }
+
 [tasks.examples]
-dependencies = ["echo", "todo"]
+dependencies = ["echo", "todo", "notes", "todomvc"]
 
 [tasks.lapps]
 description = "Build everything that is deployed: vendored web assets, the Laplace frontend and the examples"
@@ -351,9 +363,13 @@ run_task = "back"
 env = { APP_NAME = "todo" }
 run_task = "back"
 
+[tasks.back-notes]
+env = { APP_NAME = "notes" }
+run_task = "back"
+
 [tasks.test-backs]
 description = "Build and deploy the lapp backends the host tests load"
-dependencies = ["back-echo", "back-probe", "back-todo"]
+dependencies = ["back-echo", "back-probe", "back-todo", "back-notes"]
 
 [tasks.test]
 toolchain = "stable"

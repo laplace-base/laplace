@@ -360,8 +360,13 @@ hypertext + wingy + htmx, back на SDK этапа 2.6; задачи в `Makefil
 8.3. notes — markdown-файлы в каталоге данных (этап 3.1): список с превью (`make_preview` из
 `notes_common`), просмотр, правка, переименование, удаление; рендер markdown во фронте
 (`pulldown-cmark`). Файлы фронт получает через back (`file_read`): раздачи каталога данных как
-статики (`additional_static_dirs` старого notes) больше нет.
+статики (`additional_static_dirs` старого notes) больше нет. Сделано: `examples/notes/{back,front,common}` — список с превью,
+просмотр markdown, редактор с переименованием при сохранении, удаление; `pulldown-cmark` 0.13 без
+HTML из заметок (вставки HTML показываются текстом).
 8.4. chat — push (этап 4) и gossipsub (этап 5): вход с ключом, добавление пира/адреса, сообщения.
+8.5. todomvc — классический TodoMVC на vanilla JS, только фронт, на back-е todo через
+`request_lapp` (B10, фронт → back) — сделано (`26-11-30`). Выдача межлапповых правил в лаунчере и
+запросы back → back — впереди.
 
 ## Этап 9. Тесты, документация
 

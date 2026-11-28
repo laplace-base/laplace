@@ -8,6 +8,9 @@ members = [
     "examples/todo/back",
     "examples/todo/front",
     "examples/todo/common",
+    "examples/notes/back",
+    "examples/notes/front",
+    "examples/notes/common",
 ]
 
 [workspace.package]
@@ -47,8 +50,10 @@ laplace-common-api = { path = "crates/common-api" }
 laplace-front-api = { path = "crates/front-api" }
 laplace-settings = { path = "crates/settings" }
 todo-common = { path = "examples/todo/common" }
+notes-common = { path = "examples/notes/common" }
 log = "0.4"
 percent-encoding = "2.3"
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 rusqlite = { version = "0.41", default-features = false, features = ["bundled", "hooks"] }
 serde = { version = "1.0", features = ["derive"] }
 serde-wasm-bindgen = "0.6"

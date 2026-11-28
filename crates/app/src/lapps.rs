@@ -109,6 +109,10 @@ impl Lapp {
         self.user_settings.write().unwrap_or_else(PoisonError::into_inner)
     }
 
+    pub fn has_backend(&self) -> bool {
+        self.back_path.is_some()
+    }
+
     /// Does not wait for a call in progress: a busy instance is running.
     pub fn is_running(&self) -> bool {
         match self.instance.try_lock() {
@@ -204,7 +208,7 @@ impl Lapp {
             return Err(LappError::NotEnabled(name.into()));
         }
 
-        if self.back_path.is_none() {
+        if !self.has_backend() {
             return Err(LappError::NoBackend(name.into()));
         }
 

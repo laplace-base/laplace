@@ -712,26 +712,68 @@ pub enum LappSide {
     Back,
 }
 
-#[derive(Debug, Default, Clone, Deserialize, Serialize)]
+/// A rule of the requests between lapps: the methods, and the path of the request — as it is, or a
+/// prefix ending in `*`: `/todo/api/*`.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
-pub struct LappIncomingRequestSettings {
+pub struct LappRequestRule {
     pub methods: HttpMethods,
     pub request: String,
 }
 
-#[derive(Debug, Default, Clone, Deserialize, Serialize)]
-#[serde(default)]
-pub struct LappOutgoingRequestSettings {
-    pub methods: HttpMethods,
-    pub request: String,
+impl LappRequestRule {
+    /// Whether the request `method path` is one of the rule.
+    pub fn matches(&self, method: &str, path: &str) -> bool {
+        self.methods.allows(method)
+            && match self.request.strip_suffix('*') {
+                Some(prefix) => path.starts_with(prefix),
+                None => path == self.request,
+            }
+    }
+
+    fn validate(&self) -> Result<(), String> {
+        let path = self.request.strip_suffix('*').unwrap_or(&self.request);
+
+        if !path.starts_with('/') {
+            return Err(format!("the lapp request '{}' does not start with '/'", self.request));
+        }
+
+        if path.contains('*') {
+            return Err(format!("the lapp request '{}' has '*' not at its end", self.request));
+        }
+
+        Ok(())
+    }
 }
 
+/// The rules of `direction` about the lapp `lapp_name` among `requests`.
+fn lapp_request_rules<'a>(
+    requests: &'a [LappRequestsSettings],
+    lapp_name: &'a str,
+    outgoing: bool,
+) -> impl Iterator<Item = &'a LappRequestRule> + 'a {
+    requests
+        .iter()
+        .filter(move |requests| requests.lapp_name == lapp_name)
+        .flat_map(move |requests| {
+            if outgoing {
+                &requests.outgoing
+            } else {
+                &requests.incoming
+            }
+        })
+        .flatten()
+}
+
+/// The requests between a lapp and the lapp `lapp_name`: in a manifest, the outgoing ones it asks
+/// for; in the user decisions, the outgoing ones of those that are allowed and the incoming ones the
+/// user lets `lapp_name` send.
 #[derive(Debug, Default, Clone, Deserialize, Serialize)]
 #[serde(default)]
 pub struct LappRequestsSettings {
     pub lapp_name: String,
-    pub incoming: Option<Vec<LappIncomingRequestSettings>>,
-    pub outgoing: Option<Vec<LappOutgoingRequestSettings>>,
+    pub incoming: Option<Vec<LappRequestRule>>,
+    pub outgoing: Option<Vec<LappRequestRule>>,
 }
 
 #[derive(Debug, Default, Clone, Deserialize, Serialize)]
@@ -752,6 +794,11 @@ impl LappSettings {
         let front = &self.network.http.front.hosts;
         if front.has_methods() {
             return Err("the front hosts cannot have methods: the CSP of the lapp window does not limit them".into());
+        }
+        for requests in &self.lapp_requests {
+            for rule in requests.incoming.iter().chain(&requests.outgoing).flatten() {
+                rule.validate()?;
+            }
         }
         if front.has_networks() {
             return Err("the front hosts cannot be networks: the CSP of the lapp window cannot name them".into());
@@ -1039,6 +1086,25 @@ impl LappUserSettings {
         let before = entries.len();
         entries.retain(|allowed| !allowed.target.is_same(&entry.target));
         entries.len() != before
+    }
+
+    /// Whether the frontend of this lapp, of `manifest`, may send `method path` to the lapp `target`:
+    /// it has `lapps_outgoing`, and both the manifest and the user have a rule of it.
+    pub fn allows_outgoing(&self, manifest: &LappManifestSettings, target: &str, method: &str, path: &str) -> bool {
+        self.effective_permissions(manifest)
+            .front
+            .contains(&FrontPermission::LappsOutgoing)
+            && lapp_request_rules(&manifest.required.lapp_requests, target, true).any(|rule| rule.matches(method, path))
+            && lapp_request_rules(&self.allowed.lapp_requests, target, true).any(|rule| rule.matches(method, path))
+    }
+
+    /// Whether this lapp, of `manifest`, takes `method path` from the lapp `caller`: its backend has
+    /// `lapps_incoming`, which the user gives without the manifest, and the user has a rule of it.
+    pub fn allows_incoming(&self, manifest: &LappManifestSettings, caller: &str, method: &str, path: &str) -> bool {
+        self.effective_permissions(manifest)
+            .back
+            .contains(&BackPermission::LappsIncoming)
+            && lapp_request_rules(&self.allowed.lapp_requests, caller, false).any(|rule| rule.matches(method, path))
     }
 
     pub fn is_allowed(&self, permission: Permission) -> bool {
@@ -1555,22 +1621,104 @@ mod tests {
         assert_eq!(user.allowed.permissions, PermissionsSettings::default());
     }
 
+    #[cfg(feature = "io")]
+    #[test]
+    fn lapp_requests_need_the_caller_manifest_and_both_users() {
+        let caller: LappManifestSettings = toml::from_str(
+            r#"
+            [required.permissions]
+            front = ["lapps_outgoing"]
+
+            [[required.lapp_requests]]
+            lapp_name = "todo"
+            outgoing = [{ methods = ["get", "post"], request = "/todo/api/*" }]
+            "#,
+        )
+        .unwrap();
+        let mut caller_user: LappUserSettings = toml::from_str(
+            r#"
+            [allowed.permissions]
+            front = ["lapps_outgoing"]
+
+            [[allowed.lapp_requests]]
+            lapp_name = "todo"
+            outgoing = [{ request = "/todo/api/*" }]
+            "#,
+        )
+        .unwrap();
+        assert!(caller_user.allows_outgoing(&caller, "todo", "POST", "/todo/api/add"));
+        // Not in the manifest: another method, path or lapp.
+        assert!(!caller_user.allows_outgoing(&caller, "todo", "DELETE", "/todo/api/add"));
+        assert!(!caller_user.allows_outgoing(&caller, "todo", "GET", "/todo/other"));
+        assert!(!caller_user.allows_outgoing(&caller, "echo", "GET", "/todo/api/list"));
+
+        // Without the user rule, or without `lapps_outgoing`.
+        let rules = std::mem::take(&mut caller_user.allowed.lapp_requests);
+        assert!(!caller_user.allows_outgoing(&caller, "todo", "GET", "/todo/api/list"));
+        caller_user.allowed.lapp_requests = rules;
+        caller_user.deny_front(FrontPermission::LappsOutgoing);
+        assert!(!caller_user.allows_outgoing(&caller, "todo", "GET", "/todo/api/list"));
+
+        // The called one: nothing in its manifest, the user decides.
+        let called = LappManifestSettings::default();
+        let mut called_user: LappUserSettings = toml::from_str(
+            r#"
+            [allowed.permissions]
+            back = ["lapps_incoming"]
+
+            [[allowed.lapp_requests]]
+            lapp_name = "todomvc"
+            incoming = [{ methods = ["get"], request = "/todo/api/list" }]
+            "#,
+        )
+        .unwrap();
+        assert!(called_user.allows_incoming(&called, "todomvc", "GET", "/todo/api/list"));
+        assert!(!called_user.allows_incoming(&called, "todomvc", "POST", "/todo/api/list"));
+        assert!(!called_user.allows_incoming(&called, "todomvc", "GET", "/todo/api/list/x"));
+        assert!(!called_user.allows_incoming(&called, "other", "GET", "/todo/api/list"));
+        called_user.deny_back(BackPermission::LappsIncoming);
+        assert!(!called_user.allows_incoming(&called, "todomvc", "GET", "/todo/api/list"));
+    }
+
+    #[test]
+    fn lapp_request_paths_are_checked() {
+        let mut settings = LappSettings::default();
+        for (request, valid) in [
+            ("/todo/api/*", true),
+            ("/todo/api/list", true),
+            ("todo/*", false),
+            ("/to*do/*", false),
+            ("/todo/**", false),
+        ] {
+            settings.lapp_requests = vec![LappRequestsSettings {
+                lapp_name: "todo".into(),
+                incoming: None,
+                outgoing: Some(vec![LappRequestRule {
+                    methods: HttpMethods::All,
+                    request: request.into(),
+                }]),
+            }];
+            assert_eq!(settings.validate().is_ok(), valid, "{request}");
+        }
+    }
+
     #[test]
     fn effective_permissions() {
         let manifest = lapp_settings(&[FrontPermission::InvokeBack], &[
             BackPermission::Database,
             BackPermission::Http,
-            BackPermission::LappsIncoming,
         ]);
         let mut user = LappUserSettings::default();
+        // Not asked for: `lapps_outgoing` needs the manifest, `lapps_incoming` is implicit.
         user.allow_front(FrontPermission::LappsOutgoing);
         user.allow_front(FrontPermission::Http);
         user.allow_back(BackPermission::Database);
         user.allow_back(BackPermission::Tcp);
+        user.allow_back(BackPermission::LappsIncoming);
 
         assert_eq!(user.effective_permissions(&manifest), PermissionsSettings {
-            front: vec![FrontPermission::LappsOutgoing],
-            back: vec![BackPermission::Database],
+            front: vec![],
+            back: vec![BackPermission::Database, BackPermission::LappsIncoming],
         });
     }
 

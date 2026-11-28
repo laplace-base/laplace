@@ -11,13 +11,16 @@ use laplace_settings::lapp::{self, LappInfo, LappSide};
 use wasmtime::component::{HasSelf, Linker};
 use wasmtime::{Config, Engine};
 
-use crate::api::http::{Request, Response, laplace};
+use crate::api::http::{self, Header, Request, Response, laplace};
 use crate::front::Subscriber;
 use crate::lapps::{Lapp, LappError, LappResult, LappState};
 use crate::wasi::WasiStates;
 
 /// How often the epoch of the engine advances: the granularity of the call deadline.
 pub const EPOCH_TICK: Duration = Duration::from_millis(10);
+
+/// The header of a request of another lapp that names that lapp; the host sets it.
+pub const CALLER_HEADER: &str = "x-laplace-lapp";
 
 /// Advances the epoch of `engine` until the engine is dropped.
 fn start_epoch_ticker(engine: &Engine) {
@@ -261,7 +264,64 @@ impl LappsManager {
     pub fn handle_http(&self, name: &str, request: &Request) -> LappResult<Response> {
         let lapp = self.lapp(name).ok_or_else(|| LappError::NotFound(name.into()))?;
         lapp.check_invoke_back(name)?;
+        self.call_handle(name, lapp, request)
+    }
 
+    /// Hands a request of the frontend of the lapp `caller` to the backend of the lapp `target`. Both
+    /// have to agree: the caller by its manifest and its user, the target by its user. The target
+    /// learns the caller from the `x-laplace-lapp` header, which the host sets.
+    pub fn request_lapp(&self, caller: &str, target: &str, request: Request) -> LappResult<Response> {
+        let deny = |reason| LappError::LappRequestDenied {
+            caller: caller.into(),
+            target: target.into(),
+            reason,
+        };
+        let method = http::convert::to_method_name(&request.method);
+        let path = request.uri.path_and_query.split('?').next().unwrap_or_default();
+
+        let caller_lapp = self.lapp(caller).ok_or_else(|| LappError::NotFound(caller.into()))?;
+        {
+            let user_settings = caller_lapp.user_settings_read();
+            if !user_settings.enabled() {
+                return Err(LappError::NotEnabled(caller.into()));
+            }
+
+            if !user_settings.allows_outgoing(&caller_lapp.manifest_settings, target, method, path) {
+                return Err(deny(format!(
+                    "{method} {path} is not an outgoing request it is allowed"
+                )));
+            }
+        }
+
+        let target_lapp = self.lapp(target).ok_or_else(|| LappError::NotFound(target.into()))?;
+        {
+            let user_settings = target_lapp.user_settings_read();
+            if !user_settings.enabled() {
+                return Err(LappError::NotEnabled(target.into()));
+            }
+
+            if !user_settings.allows_incoming(&target_lapp.manifest_settings, caller, method, path) {
+                return Err(deny(format!("lapp '{target}' does not take {method} {path} from it")));
+            }
+        }
+
+        if !target_lapp.has_backend() {
+            return Err(LappError::NoBackend(target.into()));
+        }
+
+        let mut request = request;
+        request
+            .headers
+            .retain(|header| !header.name.eq_ignore_ascii_case(CALLER_HEADER));
+        request.headers.push(Header {
+            name: CALLER_HEADER.into(),
+            value: caller.into(),
+        });
+        self.call_handle(target, target_lapp, &request)
+    }
+
+    /// Calls `handle` of the backend of the lapp `name`, starting it if needed.
+    fn call_handle(&self, name: &str, lapp: &Lapp, request: &Request) -> LappResult<Response> {
         let mut instance = self.instance(name, lapp)?;
         let state = instance.as_mut().expect("the instance was started");
 

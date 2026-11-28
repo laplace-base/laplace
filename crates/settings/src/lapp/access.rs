@@ -17,8 +17,9 @@ impl FrontPermission {
     }
 
     /// Whether the lapp has the permission as soon as its manifest requires it.
+    /// Given by the user without the manifest asking for it; none of the frontend ones is.
     pub fn is_implicit(&self) -> bool {
-        matches!(self, Self::LappsOutgoing)
+        false
     }
 }
 
@@ -43,7 +44,9 @@ impl BackPermission {
 
     /// Whether the lapp has the permission as soon as its manifest requires it.
     pub fn is_implicit(&self) -> bool {
-        matches!(self, Self::LappsIncoming | Self::LappsOutgoing)
+        // The requests of other lapps: the user lets them in without the manifest. The outgoing ones
+        // need it, as any other capability.
+        matches!(self, Self::LappsIncoming)
     }
 }
 
