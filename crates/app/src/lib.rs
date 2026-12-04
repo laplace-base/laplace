@@ -5,6 +5,7 @@ use laplace_settings::lapp::{EffectiveHosts, MAIN_NAME};
 use tauri::Manager as _;
 
 use crate::assets::{FsStoredAssets, NoAssets};
+use crate::lang::Lang;
 pub use crate::lapps::{Lapp, LappError, LappResult, LappState, LappsManager};
 
 #[cfg(target_os = "android")]
@@ -14,13 +15,14 @@ pub mod assets;
 pub mod csp;
 pub mod database;
 pub mod front;
+pub mod lang;
 pub mod lapps;
 pub mod logging;
 pub mod outgoing;
 pub mod wasi;
 
 pub struct State {
-    pub lang: String,
+    pub lang: Lang,
     pub lapps: LappsManager,
 }
 
@@ -29,7 +31,7 @@ pub fn run_desktop(settings: LaplaceSettings) {
     let lapps = LappsManager::load(&settings.lapps);
 
     start(
-        settings.platform.lang,
+        Lang::new(settings.platform.lang, Some(settings.lapps.user_config_path(MAIN_NAME))),
         lapps,
         FsStoredAssets::new(settings.platform.frontend_assets_root),
     )
@@ -69,7 +71,7 @@ pub fn run_mobile() {
     let lapps = LappsManager::load(&settings.lapps);
 
     start(
-        settings.platform.lang,
+        Lang::new(settings.platform.lang, Some(settings.lapps.user_config_path(MAIN_NAME))),
         lapps,
         FsStoredAssets::new(settings.platform.frontend_assets_root),
     )
@@ -80,7 +82,7 @@ pub fn run_mobile() {
 /// The windows get their frontends from `assets` through the scheme of their lapp
 /// ([`assets::lapp_scheme`]); the assets embedded at compile time by [`tauri::generate_context`] are
 /// replaced with none.
-fn start(lang: String, lapps: LappsManager, assets: FsStoredAssets) {
+fn start(lang: Lang, lapps: LappsManager, assets: FsStoredAssets) {
     let mut context = tauri::generate_context!();
     context.set_assets(Box::new(NoAssets));
 
@@ -114,6 +116,7 @@ fn start(lang: String, lapps: LappsManager, assets: FsStoredAssets) {
         .manage(State { lang, lapps })
         .invoke_handler(tauri::generate_handler![
             api::laplace::get_lang,
+            api::laplace::set_lang,
             api::laplace::get_lapps,
             api::laplace::update_lapp,
             api::laplace::open_lapp,

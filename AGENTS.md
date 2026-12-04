@@ -24,7 +24,7 @@ lapp's `handler.handle`. The Tauri window *label* is the lapp name — that is h
 | Path | Crate | Role |
 | --- | --- | --- |
 | `crates/app` | `laplace-app` | Tauri host: CLI, settings load, wasmtime lapp manager, Tauri commands, asset provider |
-| `crates/front` | `laplace-front` | The Laplace launcher UI, compiled to wasm: the lapps of `get_lapps` (`laplace-settings` without `io`), opened and stopped through htmx requests its async `route` answers |
+| `crates/front` | `laplace-front` | The Laplace launcher UI, compiled to wasm: the lapps of `get_lapps` (`laplace-settings` without `io`), opened and stopped through htmx requests its async `route` answers; strings: English built in (`crates/front/locales/en.toml`, `rust-i18n`), other languages loaded at run time from `crates/front/webassets/locales/<lang>.toml` listed in its `index.toml` — a new language needs no rebuild; `tests/locales.rs` checks every language has exactly the keys of English, the index lists every file and every `t!("…")` key exists |
 | `crates/settings` | `laplace-settings` | `Laplace.toml` (platform), lapp `manifest.toml` and user decision schemas, shared by host and front; file IO behind the `io` feature |
 | `crates/common-api` | `laplace-common-api` | Serde-able `http::{Request,Response,Header}` shared by host and front |
 | `crates/front-api` | `laplace-front-api` | wasm-side bindings to `window.__TAURI__.core.invoke` |

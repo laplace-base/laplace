@@ -12,6 +12,9 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 console_log = { workspace = true }
+const_format = { workspace = true }
+rust-i18n = { workspace = true }
+toml = { workspace = true }
 hypertext = { workspace = true }
 iconic = { workspace = true }
 laplace-front-api = { workspace = true }
@@ -33,7 +36,9 @@ web-sys = { workspace = true, features = [
     "IntersectionObserver",
     "IntersectionObserverEntry",
     "Node",
+    "Response",
     "Window",
 ] }
 wingy-hypertext = { workspace = true }
 wingy-hypertext-web = { workspace = true }
+

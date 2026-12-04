@@ -75,7 +75,7 @@ impl Fixture {
 
     fn state(&self) -> State {
         State {
-            lang: "en".into(),
+            lang: laplace_app_lib::lang::Lang::new("en".into(), None),
             lapps: LappsManager::load(self.settings()),
         }
     }

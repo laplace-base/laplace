@@ -14,7 +14,14 @@ use crate::lapps::{LappError, LappResult};
 
 #[tauri::command]
 pub fn get_lang(state: tauri::State<State>) -> String {
-    state.lang.clone()
+    state.lang.get()
+}
+
+/// Chooses the language of the platform and keeps it.
+#[tauri::command]
+pub fn set_lang(webview_window: WebviewWindow, state: tauri::State<State>, lang: &str) -> Result<(), String> {
+    require_launcher(webview_window.label(), "set_lang").map_err(reject)?;
+    state.lang.set(lang).map_err(reject)
 }
 
 /// Lets a command of platform management through only from the launcher window.
@@ -199,6 +206,7 @@ mod tests {
         assert!(require_launcher(lapp::MAIN_NAME, "get_lapps").is_ok());
 
         assert!(require_launcher("echo", "stop_lapp").is_err());
+        assert!(require_launcher("echo", "set_lang").is_err());
         let err = require_launcher("echo", "update_lapp").unwrap_err();
         assert!(matches!(
             &err,

@@ -1,0 +1,2 @@
+# The languages the launcher offers besides its built-in English: `<lang>.toml` next to this file.
+langs = ["ru"]

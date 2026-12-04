@@ -37,7 +37,8 @@ bytes = "1.12"
 clap = { version = "4.6", features = ["derive"] }
 config = "0.15"
 console_log = "1.1"
-flexi_logger = "0.31"
+const_format = "0.2"
+flexi_logger = "0.32"
 http = "1.5"
 http-body-util = "0.1"
 http-serde = "2.1"
@@ -54,14 +55,15 @@ notes-common = { path = "examples/notes/common" }
 log = "0.4"
 percent-encoding = "2.3"
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
-rusqlite = { version = "0.41", default-features = false, features = ["bundled", "hooks"] }
+rusqlite = { version = "0.43", default-features = false, features = ["bundled", "hooks"] }
+rust-i18n = { git = "https://github.com/XX/rust-i18n.git", branch = "runtime_backend"}
 serde = { version = "1.0", features = ["derive"] }
 serde-wasm-bindgen = "0.6"
 serde_json = "1.0"
-serde_with = "3.24"
+serde_with = "3.25"
 strum = { version = "0.28", features = ["derive"] }
-tauri = { version = "2.12", features = ["config-toml", "devtools"] }
-tauri-build = { version = "2.7", default-features = false, features = ["config-toml"] }
+tauri = { version = "2.13", features = ["config-toml", "devtools"] }
+tauri-build = { version = "2.8", default-features = false, features = ["config-toml"] }
 thiserror = "2.0"
 tokio = { version = "1.54", default-features = false }
 toml = "1.2"

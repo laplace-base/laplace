@@ -13,6 +13,7 @@ use laplace_settings::lapp::access::{BackPermission, FrontPermission, Permission
 use laplace_settings::lapp::network::Network;
 use laplace_settings::lapp::update::UpdateQuery;
 use laplace_settings::lapp::{HostTarget, HttpHostEntry, HttpHosts, LappInfo, LappSide};
+use rust_i18n::t;
 use wingy_hypertext::appearance::Appearance::*;
 use wingy_hypertext::attributes::CommonAttributeSetters;
 use wingy_hypertext::attrs;
@@ -49,7 +50,7 @@ pub fn query(name: &str, params: &HashMap<String, String>) -> Result<UpdateQuery
     let side = || match param("side") {
         "front" => Ok(LappSide::Front),
         "back" => Ok(LappSide::Back),
-        side => Err(format!("Unknown side '{side}'")),
+        side => Err(t!("settings.unknown_side", side = side).into_owned()),
     };
     let query = UpdateQuery::new(name);
 
@@ -80,7 +81,7 @@ pub fn query(name: &str, params: &HashMap<String, String>) -> Result<UpdateQuery
         "host_add" => query.allow_http_host(side()?, Some(new_entry(side()?, param("host"))?)),
         "host_all" if checked => query.allow_http_host(side()?, None),
         "host_all" => query.deny_http_host(side()?, None),
-        field => return Err(format!("Unknown setting '{field}'")),
+        field => return Err(t!("settings.unknown_setting", field = field).into_owned()),
     })
 }
 
@@ -102,7 +103,7 @@ fn new_entry(side: LappSide, text: &str) -> Result<HttpHostEntry, String> {
     if valid {
         Ok(text.into())
     } else {
-        Err(format!("'{text}' is not a host"))
+        Err(t!("settings.not_a_host", host = text).into_owned())
     }
 }
 
@@ -112,15 +113,15 @@ fn label(target: &HostTarget) -> String {
         HostTarget::Host(host) => host.clone(),
         HostTarget::Network { network, ports } => {
             let network = match network {
-                Network::Lan => "the local network".to_owned(),
-                Network::Loopback => "this device".to_owned(),
+                Network::Lan => t!("settings.local_network").into_owned(),
+                Network::Loopback => t!("settings.this_device").into_owned(),
                 net => net.to_string(),
             };
             match ports {
-                Some(ports) => format!(
-                    "{network}, ports {}",
-                    ports.iter().map(u16::to_string).collect::<Vec<_>>().join(", ")
-                ),
+                Some(ports) => {
+                    let ports = ports.iter().map(u16::to_string).collect::<Vec<_>>().join(", ");
+                    t!("settings.ports", network = network, ports = ports).into_owned()
+                },
                 None => network,
             }
         },
@@ -134,7 +135,7 @@ pub fn details(lapp: &LappInfo, open: bool) -> impl Renderable + '_ {
             <DetailsHeader open=(open)>
                 <div class=(CLUSTER, " ", GAP_S)>
                     <span class=ICON>(fontawesome::solid::Gear)</span>
-                    <span>"Settings"</span>
+                    <span>(t!("settings.title"))</span>
                 </div>
             </DetailsHeader>
             <DetailsBody>(section(lapp))</DetailsBody>
@@ -145,12 +146,16 @@ pub fn details(lapp: &LappInfo, open: bool) -> impl Renderable + '_ {
 fn section(lapp: &LappInfo) -> impl Renderable + '_ {
     let user = &lapp.user_settings;
     let required = &lapp.manifest_settings.required;
-    let data_dir = user
-        .application
-        .data_dir
-        .as_ref()
-        .map_or_else(|| "the default one".to_owned(), |dir| dir.display().to_string());
+    let data_dir = user.application.data_dir.as_ref().map_or_else(
+        || t!("settings.data_dir_default").into_owned(),
+        |dir| dir.display().to_string(),
+    );
 
+    // The implicit ones are given by the user without the manifest asking for them.
+    let mut back_permissions = required.permissions.back.clone();
+    if !back_permissions.contains(&BackPermission::LappsIncoming) {
+        back_permissions.push(BackPermission::LappsIncoming);
+    }
     let path = update_path(lapp);
     let target = row_selector(&lapp.name);
 
@@ -158,7 +163,7 @@ fn section(lapp: &LappInfo) -> impl Renderable + '_ {
         <div class=(STACK, " ", GAP_L, " lapp-settings")>
             <div class=(CLUSTER, " ", GAP_S)>
                 <Switch name="value" value="true" checked=(user.enabled()) attrs=(control!(path, target, r#"{"field":"enabled"}"#))>
-                    "Enabled"
+                    (t!("settings.enabled"))
                 </Switch>
                 <Checkbox
                     name="value"
@@ -167,12 +172,12 @@ fn section(lapp: &LappInfo) -> impl Renderable + '_ {
                     disabled=(!user.enabled())
                     attrs=(control!(path, target, r#"{"field":"autoload"}"#))
                 >
-                    "Autoload"
+                    (t!("settings.autoload"))
                 </Checkbox>
             </div>
             @if !required.permissions.front.is_empty() {
                 <CheckboxGroup bare=true>
-                    <legend class=LABEL><strong>"Frontend permissions"</strong></legend>
+                    <legend class=LABEL><strong>(t!("settings.front_permissions"))</strong></legend>
                     <div class=CHECKBOX_GROUP_ITEMS>
                         @for &permission in &required.permissions.front {
                             (permission_switch(lapp, Permission::Front(permission)))
@@ -180,11 +185,11 @@ fn section(lapp: &LappInfo) -> impl Renderable + '_ {
                     </div>
                 </CheckboxGroup>
             }
-            @if !required.permissions.back.is_empty() {
+            @if !back_permissions.is_empty() {
                 <CheckboxGroup bare=true>
-                    <legend class=LABEL><strong>"Backend permissions"</strong></legend>
+                    <legend class=LABEL><strong>(t!("settings.back_permissions"))</strong></legend>
                     <div class=CHECKBOX_GROUP_ITEMS>
-                        @for &permission in &required.permissions.back {
+                        @for &permission in &back_permissions {
                             (permission_switch(lapp, Permission::Back(permission)))
                         }
                     </div>
@@ -192,7 +197,7 @@ fn section(lapp: &LappInfo) -> impl Renderable + '_ {
             }
             (hosts(lapp, LappSide::Front))
             (hosts(lapp, LappSide::Back))
-            <span class="lapp-settings-label">"Data directory: " (data_dir)</span>
+            <span class="lapp-settings-label">(t!("settings.data_dir", dir = data_dir))</span>
         </div>
     }
 }
@@ -206,28 +211,17 @@ fn permission_switch(lapp: &LappInfo, permission: Permission) -> impl Renderable
         Permission::Front(permission) => ("front", permission.as_str()),
         Permission::Back(permission) => ("back", permission.as_str()),
     };
-    // The implicit ones are always given.
-    let implicit = permission.is_implicit();
-    let allowed = implicit || lapp.user_settings.is_allowed(permission);
-    let hint = match permission {
-        Permission::Front(FrontPermission::InvokeBack) => "The frontend talks to its backend",
-        _ => "",
-    };
+    let allowed = lapp.user_settings.is_allowed(permission);
+    // What the permission gives, with its name in the settings files as the hint.
+    let label = t!(format!("permissions.{side}.{name}")).into_owned();
     let vals = format!(r#"{{"field":"permission","side":"{side}","name":"{name}"}}"#);
     let path = update_path(lapp);
     let target = row_selector(&lapp.name);
 
     rsx! {
-        // A switch without a hint renders no hint element.
-        @if hint.is_empty() {
-            <Switch name="value" value="true" checked=(allowed) disabled=(implicit) attrs=(control!(path, target, vals))>
-                (name)
-            </Switch>
-        } @else {
-            <Switch name="value" value="true" checked=(allowed) disabled=(implicit) hint=(hint) attrs=(control!(path, target, vals))>
-                (name)
-            </Switch>
-        }
+        <Switch name="value" value="true" checked=(allowed) hint=(name) attrs=(control!(path, target, vals))>
+            (label)
+        </Switch>
     }
 }
 
@@ -238,8 +232,8 @@ fn hosts(lapp: &LappInfo, side: LappSide) -> impl Renderable + '_ {
         LappSide::Back => &lapp.user_settings.allowed.network.http.back.hosts,
     };
     let (side_name, label_text) = match side {
-        LappSide::Front => ("front", "Frontend hosts"),
-        LappSide::Back => ("back", "Backend hosts"),
+        LappSide::Front => ("front", t!("settings.front_hosts").into_owned()),
+        LappSide::Back => ("back", t!("settings.back_hosts").into_owned()),
     };
     let asks_all = matches!(requested, HttpHosts::All);
     let allowed_all = matches!(allowed, HttpHosts::All);
@@ -276,15 +270,16 @@ fn hosts(lapp: &LappInfo, side: LappSide) -> impl Renderable + '_ {
     let target = row_selector(&lapp.name);
     let add_vals = format!(r#"{{"field":"host_add","side":"{side_name}"}}"#);
     let all_vals = format!(r#"{{"field":"host_all","side":"{side_name}"}}"#);
+    let placeholder = t!("settings.host_placeholder").into_owned();
     let all_confirm = if allowed_all {
-        "Allow only the hosts listed?"
+        t!("settings.confirm_listed_hosts").into_owned()
     } else {
-        "Allow the lapp any host?"
+        t!("settings.confirm_any_host").into_owned()
     };
 
     rsx! {
         @if !entries.is_empty() || open {
-            <CheckboxGroup label=(label_text)>
+            <CheckboxGroup label=(label_text.as_str())>
                 @for (allowed, label, vals) in &entries {
                     <Switch name="value" value="true" checked=(*allowed) attrs=(control!(path, target, vals))>
                         (label)
@@ -297,13 +292,13 @@ fn hosts(lapp: &LappInfo, side: LappSide) -> impl Renderable + '_ {
                         checked=(allowed_all)
                         attrs=(control!(path, target, all_vals, "hx-confirm" = &all_confirm))
                     >
-                        "Any host"
+                        (t!("settings.any_host"))
                     </Switch>
                 }
                 @if open {
                     <form class=(CLUSTER, " ", GAP_XS) hx-post=(path.as_str()) hx-vals=(add_vals.as_str()) hx-target=(target.as_str()) hx-swap="outerHTML">
-                        <Input class=SIZE_SMALL name="host" placeholder="host, host:port, *.domain" />
-                        <Button class=SIZE_SMALL appearance=Outlined>"Allow"</Button>
+                        <Input class=SIZE_SMALL name="host" placeholder=(placeholder.as_str()) />
+                        <Button class=SIZE_SMALL appearance=Outlined>(t!("settings.allow"))</Button>
                     </form>
                 }
             </CheckboxGroup>

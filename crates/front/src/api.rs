@@ -10,6 +10,17 @@ pub async fn get_lang() -> JsValue {
 }
 
 #[derive(Serialize)]
+struct LangArgs<'a> {
+    lang: &'a str,
+}
+
+/// Keeps `lang` as the language of the platform.
+pub async fn set_lang(lang: &str) -> Result<(), Error> {
+    try_invoke("set_lang", serde_wasm_bindgen::to_value(&LangArgs { lang })?).await?;
+    Ok(())
+}
+
+#[derive(Serialize)]
 struct NameArgs<'a> {
     name: &'a str,
 }

@@ -12,6 +12,9 @@ async function router(path, event) {
 }
 define_client_router_ext(htmx, null, "/api", router);
 
+// The first render is already in the language of the platform.
+await wasm.load_lang();
+
 let root_html = wasm.render_root(window.location.pathname);
 let html_fragment = document.createRange().createContextualFragment(root_html);
 let root = document.getElementById('root');
@@ -32,3 +35,6 @@ document.addEventListener('visibilitychange', () => {
         refresh();
     }
 });
+
+// A closable message dispatches `wg-close`: removing it is the page's business.
+document.addEventListener('wg-close', (event) => event.target.remove());

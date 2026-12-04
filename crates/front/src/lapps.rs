@@ -6,10 +6,12 @@
 
 use std::collections::HashMap;
 
+use const_format::concatcp;
 use hypertext::prelude::{GlobalAttributes, HtmxAttributes, hypertext_elements};
 use hypertext::{Renderable, RenderableExt, rsx};
 use iconic::fontawesome;
 use laplace_settings::lapp::LappInfo;
+use rust_i18n::t;
 use wingy_hypertext::appearance::Appearance::*;
 use wingy_hypertext::attributes::CommonAttributeSetters;
 use wingy_hypertext::attrs;
@@ -25,6 +27,9 @@ use crate::{api, settings};
 /// The element the list is rendered into; it reloads on the `refresh-lapps` event of the body.
 pub const LIST_ID: &str = "lapps";
 pub const LIST_SELECTOR: &str = "#lapps";
+
+/// The errors of the launcher that belong to no row.
+pub const ERRORS_ID: &str = "launcher-errors";
 
 /// A badge or an action of a row that does not apply to the lapp: it keeps its place, but is not
 /// seen.
@@ -47,13 +52,24 @@ pub async fn route(path: &str, params: &HashMap<String, String>) -> Option<Strin
         Some((name, "stop")) => return Some(stop(name).await),
         // The row does not change: the backend starts on the first request of the window, and the
         // list catches up when the launcher has the focus again.
+        // A failure goes to the errors of the launcher, out of band.
         Some((name, "open")) => {
-            if let Err(err) = api::open_lapp(name).await {
-                log::error!("Failed to open '{name}': {err}");
-            }
-            return Some(String::new());
+            let Err(err) = api::open_lapp(name).await else {
+                return Some(String::new());
+            };
+
+            let error = t!("lapps.open_failed", name = name, error = err);
+            log::error!("{error}");
+
+            return Some(
+                rsx! {
+                    <div id=ERRORS_ID class=STACK hx-swap-oob="true">(error_callout(&error))</div>
+                }
+                .render()
+                .into_inner(),
+            );
         },
-        Some(_) => Some(format!("Unknown action '{path}'")),
+        Some(_) => Some(t!("lapps.unknown_action", path = path).into_owned()),
     };
 
     if let Some(error) = &error {
@@ -63,10 +79,9 @@ pub async fn route(path: &str, params: &HashMap<String, String>) -> Option<Strin
     let html = match api::get_lapps().await {
         Ok(lapps) => list(&lapps, error.as_deref()).render().into_inner(),
         Err(err) => {
-            log::error!("Failed to get the lapps: {err}");
-            list(&[], Some(&format!("Failed to get the lapps: {err}")))
-                .render()
-                .into_inner()
+            let error = t!("lapps.list_failed", error = err).into_owned();
+            log::error!("{error}");
+            list(&[], Some(&error)).render().into_inner()
         },
     };
     Some(html)
@@ -87,18 +102,33 @@ async fn update(name: &str, params: &HashMap<String, String>) -> String {
         Ok(query) => api::update_lapp(&query).await.map_err(|err| err.to_string()),
         Err(err) => Err(err),
     };
-    row(name, updated, true, "change").await
+    row(name, updated, true, |err| {
+        t!("lapps.change_failed", name = name, error = err).into_owned()
+    })
+    .await
 }
 
-/// The row of the lapp `name` by the answer of an action on it; on a failure, the row as it is, with
-/// the error of `action`.
+/// A closable error message.
+pub fn error_callout(error: &str) -> impl Renderable + '_ {
+    rsx! {
+        <Callout variant=Danger>
+            <div class=(SPLIT, " ", GAP_S)>
+                <span>(error)</span>
+                <Button class=(concatcp!(SIZE_SMALL, " ", "close")) appearance=Plain variant=Danger pill=true>
+                    <span class=ICON>(fontawesome::solid::Xmark)</span>
+                </Button>
+            </div>
+        </Callout>
+    }
+}
+
 /// Stops the backend of the lapp `name`. Only the status and the Stop button of its row change, so
 /// only they are sent, out of band, with the errors of the row: its open settings stay open.
 async fn stop(name: &str) -> String {
     let (lapp, error) = match api::stop_lapp(name).await {
         Ok(lapp) => (Some(lapp), None),
         Err(err) => {
-            let error = format!("Failed to stop '{name}': {err}");
+            let error = t!("lapps.stop_failed", name = name, error = err);
             log::error!("{error}");
             let current = api::get_lapps()
                 .await
@@ -126,9 +156,9 @@ fn status(lapp: &LappInfo, oob: bool) -> impl Renderable + '_ {
     rsx! {
         <span id=(id) hx-swap-oob=[oob.then_some("true")]>
             @if !lapp.user_settings.enabled() {
-                <Badge variant=Neutral appearance=Outlined>"disabled"</Badge>
+                <Badge variant=Neutral appearance=Outlined>(t!("lapps.disabled"))</Badge>
             } @else {
-                <Badge variant=Success class=(if lapp.is_running { "" } else { HIDDEN_ACTION })>"running"</Badge>
+                <Badge variant=Success class=(if lapp.is_running { "" } else { HIDDEN_ACTION })>(t!("lapps.running"))</Badge>
             }
         </span>
     }
@@ -140,6 +170,7 @@ fn stop_button(lapp: &LappInfo, oob: bool) -> impl Renderable + '_ {
     let id = format!("{}-stop", row_id(&lapp.name));
     let path = format!("/lapps/{}/stop", lapp.name);
     let stoppable = lapp.has_backend && lapp.is_running;
+    let hint = t!("lapps.stop_hint");
     let class = if stoppable {
         SIZE_SMALL.to_owned()
     } else {
@@ -152,11 +183,11 @@ fn stop_button(lapp: &LappInfo, oob: bool) -> impl Renderable + '_ {
                 class=(class.as_str())
                 appearance=Outlined
                 disabled=(!stoppable)
-                attrs=(attrs!("title" = &"Stops the backend; the next request of the lapp starts it again"))
+                attrs=(attrs!("title" = &hint))
                 hx_post=(path.as_str())
                 hx_swap="none"
             >
-                "Stop"
+                (t!("lapps.stop"))
             </Button>
         </span>
     }
@@ -168,16 +199,23 @@ fn errors<'a>(name: &str, error: Option<&'a str>, oob: bool) -> impl Renderable 
     rsx! {
         <div id=(id) hx-swap-oob=[oob.then_some("true")]>
             @if let Some(error) = error {
-                <Callout variant=Danger>(error)</Callout>
+                (error_callout(error))
             }
         </div>
     }
 }
 
-async fn row(name: &str, answer: Result<LappInfo, String>, expanded: bool, action: &str) -> String {
+/// The row of the lapp `name` by the answer of an action on it; on a failure, the row as it is, with
+/// the error that `failed` tells.
+async fn row(
+    name: &str,
+    answer: Result<LappInfo, String>,
+    expanded: bool,
+    failed: impl FnOnce(String) -> String,
+) -> String {
     let error = match answer {
         Ok(lapp) => return item(&lapp, expanded, None).render().into_inner(),
-        Err(err) => format!("Failed to {action} '{name}': {err}"),
+        Err(err) => failed(err),
     };
     log::error!("{error}");
 
@@ -189,7 +227,7 @@ async fn row(name: &str, answer: Result<LappInfo, String>, expanded: bool, actio
         Some(lapp) => item(&lapp, expanded, Some(&error)).render().into_inner(),
         None => rsx! {
             <div id=(row_id(name)) class="lapp">
-                <Callout variant=Danger>(&error)</Callout>
+                (error_callout(&error))
             </div>
         }
         .render()
@@ -200,17 +238,17 @@ async fn row(name: &str, answer: Result<LappInfo, String>, expanded: bool, actio
 fn list<'a>(lapps: &'a [LappInfo], error: Option<&'a str>) -> impl Renderable + 'a {
     rsx! {
         <div class=SPLIT>
-            <h2 class=HEADING_M>"Applications"</h2>
+            <h2 class=HEADING_M>(t!("lapps.title"))</h2>
             <Button class=SIZE_SMALL appearance=Plain hx_get="/lapps" hx_target=LIST_SELECTOR hx_swap="innerHTML">
                 <span class=(START, " ", ICON)>(fontawesome::solid::ArrowsRotate)</span>
-                "Refresh"
+                (t!("lapps.refresh"))
             </Button>
         </div>
         @if let Some(error) = error {
-            <Callout variant=Danger>(error)</Callout>
+            (error_callout(error))
         }
         @if lapps.is_empty() && error.is_none() {
-            <p>"No lapps are installed."</p>
+            <p>(t!("lapps.none"))</p>
         }
         @for lapp in lapps {
             (item(lapp, false, None))
@@ -224,9 +262,9 @@ fn item<'a>(lapp: &'a LappInfo, expanded: bool, error: Option<&'a str>) -> impl 
     let open = format!("/lapps/{}/open", lapp.name);
     let tags = manifest.application.tags.as_deref().unwrap_or_default();
     let open_title = if enabled {
-        "Opens the lapp window"
+        t!("lapps.open_hint")
     } else {
-        "The lapp is disabled"
+        t!("lapps.disabled_hint")
     };
 
     rsx! {
@@ -262,7 +300,7 @@ fn item<'a>(lapp: &'a LappInfo, expanded: bool, error: Option<&'a str>) -> impl 
                     hx_post=(open.as_str())
                     hx_swap="none"
                 >
-                    "Open"
+                    (t!("lapps.open"))
                 </Button>
             </div>
         </div>
