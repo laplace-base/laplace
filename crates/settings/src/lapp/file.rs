@@ -27,7 +27,10 @@ impl LappManifestSettings {
     /// Reads the manifest of the lapp `lapp_name`; the host never writes it.
     pub fn load(lapp_name: impl Into<String>, path: impl AsRef<Path>) -> LappSettingsResult<Self> {
         let mut settings: Self = toml::from_str(&fs::read_to_string(path)?)?;
-        settings.required.validate().map_err(LappSettingsError::Invalid)?;
+        settings
+            .required
+            .validate_required()
+            .map_err(LappSettingsError::Invalid)?;
         settings.lapp_name = lapp_name.into();
         Ok(settings)
     }

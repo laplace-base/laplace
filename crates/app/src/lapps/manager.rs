@@ -270,8 +270,8 @@ impl LappsManager {
     /// Hands a request of the frontend of the lapp `caller` to the backend of the lapp `target`. Both
     /// have to agree: the caller by its manifest and its user, the target by its user. The target
     /// learns the caller from the `x-laplace-lapp` header, which the host sets.
-    pub fn request_lapp(&self, caller: &str, target: &str, request: Request) -> LappResult<Response> {
-        let deny = |reason| LappError::LappRequestDenied {
+    pub fn request_lapp(&self, caller: &str, requested: &str, request: Request) -> LappResult<Response> {
+        let deny = |target: &str, reason| LappError::LappRequestDenied {
             caller: caller.into(),
             target: target.into(),
             reason,
@@ -280,33 +280,49 @@ impl LappsManager {
         let path = request.uri.path_and_query.split('?').next().unwrap_or_default();
 
         let caller_lapp = self.lapp(caller).ok_or_else(|| LappError::NotFound(caller.into()))?;
-        {
+        let target = {
             let user_settings = caller_lapp.user_settings_read();
             if !user_settings.enabled() {
                 return Err(LappError::NotEnabled(caller.into()));
             }
 
-            if !user_settings.allows_outgoing(&caller_lapp.manifest_settings, target, method, path) {
-                return Err(deny(format!(
-                    "{method} {path} is not an outgoing request it is allowed"
-                )));
-            }
-        }
+            user_settings
+                .outgoing_target(&caller_lapp.manifest_settings, requested, method, path)
+                .map(str::to_owned)
+                .ok_or_else(|| {
+                    deny(
+                        requested,
+                        format!("{method} {path} is not an outgoing request it is allowed"),
+                    )
+                })?
+        };
+        // The lapp the manifest asks for, if the user has bound it to another one.
+        let bound = if target == requested {
+            String::new()
+        } else {
+            format!(" (bound to '{requested}' of its manifest)")
+        };
 
-        let target_lapp = self.lapp(target).ok_or_else(|| LappError::NotFound(target.into()))?;
+        let Some(target_lapp) = self.lapp(&target) else {
+            return Err(LappError::NotFound(target));
+        };
+
         {
             let user_settings = target_lapp.user_settings_read();
             if !user_settings.enabled() {
-                return Err(LappError::NotEnabled(target.into()));
+                return Err(LappError::NotEnabled(target));
             }
 
             if !user_settings.allows_incoming(&target_lapp.manifest_settings, caller, method, path) {
-                return Err(deny(format!("lapp '{target}' does not take {method} {path} from it")));
+                return Err(deny(
+                    &target,
+                    format!("lapp '{target}'{bound} does not take {method} {path} from it"),
+                ));
             }
         }
 
         if !target_lapp.has_backend() {
-            return Err(LappError::NoBackend(target.into()));
+            return Err(LappError::NoBackend(target));
         }
 
         let mut request = request;
@@ -317,7 +333,7 @@ impl LappsManager {
             name: CALLER_HEADER.into(),
             value: caller.into(),
         });
-        self.call_handle(target, target_lapp, &request)
+        self.call_handle(&target, target_lapp, &request)
     }
 
     /// Calls `handle` of the backend of the lapp `name`, starting it if needed.

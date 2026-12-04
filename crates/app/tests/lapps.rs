@@ -1208,3 +1208,34 @@ fn lapp_request_needs_an_enabled_called_back() {
         Err(HttpError::Lapp(LappError::NoBackend(_)))
     ));
 }
+
+#[test]
+fn lapp_request_goes_to_the_target_the_user_has_bound() {
+    let bound_user = CALLER_USER.replace("lapp_name = \"echo\"", "lapp_name = \"echo\"\ntarget = \"echo2\"");
+    let request = || Request::get("/api/hello").build().unwrap();
+
+    // `echo2` agrees: the request asked for as `echo` reaches it, with the caller named.
+    let fixture = Fixture::new("lapp-request-target")
+        .lapp("caller", CALLER_MANIFEST, false, Some(&bound_user))
+        .lapp("echo", MANIFEST, true, None)
+        .lapp("echo2", MANIFEST, true, Some(CALLED_USER));
+    let state = fixture.state();
+    let response = laplace_app_lib::api::http::process_lapp_request(&state, "caller", "echo", request()).unwrap();
+    assert_eq!(caller_headers(&response), ["caller"]);
+    assert!(state.lapps.is_running("echo2"));
+    assert!(!state.lapps.is_running("echo"));
+
+    // Only `echo` agrees: the bound lapp decides, so it is denied.
+    let fixture = Fixture::new("lapp-request-target-denied")
+        .lapp("caller", CALLER_MANIFEST, false, Some(&bound_user))
+        .lapp("echo", MANIFEST, true, Some(CALLED_USER))
+        .lapp("echo2", MANIFEST, true, None);
+    let state = fixture.state();
+    match laplace_app_lib::api::http::process_lapp_request(&state, "caller", "echo", request()) {
+        Err(HttpError::Lapp(LappError::LappRequestDenied { target, reason, .. })) => {
+            assert_eq!(target, "echo2");
+            assert!(reason.contains("bound to 'echo'"), "{reason}");
+        },
+        other => panic!("not denied: {other:?}"),
+    }
+}

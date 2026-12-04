@@ -144,7 +144,8 @@ pub async fn handle_http(
         .inspect_err(|err| log::error!("{err}"))
 }
 
-/// Hands a request of the calling window to the backend of the lapp `lapp`, if both lapps agree.
+/// Hands a request of the calling window to the backend of the lapp `lapp` of its manifest — the one
+/// the user has bound it to, or the one of that name — if both lapps agree.
 #[tauri::command]
 pub async fn request_lapp(
     app: AppHandle,
@@ -176,15 +177,15 @@ pub fn process_http(state: &State, lapp_name: &str, request: http::Request) -> R
 pub fn process_lapp_request(
     state: &State,
     caller: &str,
-    target: &str,
+    requested: &str,
     request: http::Request,
 ) -> Result<http::Response, HttpError> {
     let response = state
         .lapps
-        .request_lapp(caller, target, convert::into_wit_http_request(request))?;
+        .request_lapp(caller, requested, convert::into_wit_http_request(request))?;
 
     convert::from_wit_http_response(response).map_err(|error| HttpError::InvalidResponse {
-        name: target.into(),
+        name: requested.into(),
         error,
     })
 }

@@ -34,6 +34,9 @@ lapp_name = "todo"
 outgoing = [{ request = "/api/*" }]
 ```
 
+If Todo is installed under another name, say `todo-2`, the caller binds it with `target = "todo-2"`
+next to `lapp_name = "todo"`; the decisions of `todo-2` then name `todomvc` as below.
+
 `lapps/config/todo.toml` — the called one, with nothing in its manifest:
 
 ```toml
