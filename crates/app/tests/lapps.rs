@@ -88,7 +88,7 @@ impl Drop for Fixture {
 }
 
 fn get(state: &State, lapp_name: &str) -> Result<String, HttpError> {
-    let request = Request::get(format!("/{lapp_name}/api/hello")).build().unwrap();
+    let request = Request::get("/api/hello").build().unwrap();
     let response = process_http(state, lapp_name, request)?;
 
     assert_eq!(response.status, StatusCode::OK);
@@ -101,7 +101,7 @@ fn echo_responds_to_get() {
     let fixture = Fixture::new("echo").lapp("echo", MANIFEST, true, None);
     let state = fixture.state();
 
-    assert_eq!(get(&state, "echo").unwrap(), "Echo :////echo/api/hello");
+    assert_eq!(get(&state, "echo").unwrap(), "Echo :////api/hello");
 }
 
 #[test]
@@ -347,12 +347,12 @@ fn restarted_backend_is_not_compiled_again() {
     }
     assert!(!state.lapps.is_running("echo"));
 
-    assert_eq!(get(&state, "echo").unwrap(), "Echo :////echo/api/hello");
+    assert_eq!(get(&state, "echo").unwrap(), "Echo :////api/hello");
     assert!(state.lapps.is_running("echo"));
 }
 
 fn request(state: &State, lapp_name: &str, path: &str) -> Result<String, HttpError> {
-    let request = Request::get(format!("/{lapp_name}/api/{path}")).build().unwrap();
+    let request = Request::get(format!("/api/{path}")).build().unwrap();
     let response = process_http(state, lapp_name, request)?;
     Ok(String::from_utf8(response.body).unwrap())
 }
@@ -376,7 +376,7 @@ fn endless_call_is_interrupted_and_the_lapp_recovers() {
     };
 
     // Another lapp is not held up by the endless call.
-    assert_eq!(get(&state, "echo").unwrap(), "Echo :////echo/api/hello");
+    assert_eq!(get(&state, "echo").unwrap(), "Echo :////api/hello");
 
     let (result, elapsed) = looping.join().unwrap();
     assert!(
@@ -691,7 +691,7 @@ const TODO_ALLOWED: &str = "[allowed.permissions]\nfront = [\"invoke_back\"]\nba
 fn todo_call(state: &State, method: &str, path: &str, body: &str) -> (u16, String) {
     let request = Request::builder()
         .method(method)
-        .uri(format!("/todo/api/{path}"))
+        .uri(format!("/api/{path}"))
         .body(body.as_bytes().to_vec())
         .build()
         .unwrap();
@@ -765,7 +765,7 @@ fn database_path_outside_the_data_directory_is_refused() {
     let fixture = Fixture::new("todo-path").lapp_with_back("todo", &manifest, Some("todo"), Some(TODO_ALLOWED));
     let state = fixture.state();
 
-    let request = Request::get("/todo/api/list").build().unwrap();
+    let request = Request::get("/api/list").build().unwrap();
     let result = process_http(&state, "todo", request);
     assert!(
         matches!(&result, Err(HttpError::Lapp(LappError::Start { error, .. }))
@@ -1098,7 +1098,7 @@ front = ["lapps_outgoing"]
 
 [[required.lapp_requests]]
 lapp_name = "echo"
-outgoing = [{ methods = ["get"], request = "/echo/api/*" }]
+outgoing = [{ methods = ["get"], request = "/api/*" }]
 "#;
 
 const CALLER_USER: &str = r#"
@@ -1107,7 +1107,7 @@ front = ["lapps_outgoing"]
 
 [[allowed.lapp_requests]]
 lapp_name = "echo"
-outgoing = [{ request = "/echo/api/*" }]
+outgoing = [{ request = "/api/*" }]
 "#;
 
 const CALLED_USER: &str = r#"
@@ -1117,7 +1117,7 @@ back = ["lapps_incoming"]
 
 [[allowed.lapp_requests]]
 lapp_name = "caller"
-incoming = [{ request = "/echo/api/*" }]
+incoming = [{ request = "/api/*" }]
 "#;
 
 fn lapp_request(
@@ -1151,15 +1151,12 @@ fn lapp_request_reaches_the_called_back_with_the_caller() {
         .lapp("echo", MANIFEST, true, Some(CALLED_USER));
     let state = fixture.state();
 
-    let response = lapp_request(&state, "/echo/api/hello", None).unwrap();
-    assert_eq!(
-        String::from_utf8(response.body.clone()).unwrap(),
-        "Echo :////echo/api/hello"
-    );
+    let response = lapp_request(&state, "/api/hello", None).unwrap();
+    assert_eq!(String::from_utf8(response.body.clone()).unwrap(), "Echo :////api/hello");
     assert_eq!(caller_headers(&response), ["caller"]);
 
     // A header the caller sets itself does not pass.
-    let response = lapp_request(&state, "/echo/api/hello", Some("echo")).unwrap();
+    let response = lapp_request(&state, "/api/hello", Some("echo")).unwrap();
     assert_eq!(caller_headers(&response), ["caller"]);
 }
 
@@ -1182,12 +1179,12 @@ fn lapp_request_needs_every_agreement() {
     let no_called_rule = "[allowed.permissions]\nfront = [\"invoke_back\"]\nback = [\"lapps_incoming\"]\n";
     let no_incoming = CALLED_USER.replace("\"lapps_incoming\"", "");
 
-    assert!(!denied(CALLER_MANIFEST, CALLER_USER, CALLED_USER, "/echo/api/hello"));
-    assert!(denied(no_manifest_rule, CALLER_USER, CALLED_USER, "/echo/api/hello"));
-    assert!(denied(CALLER_MANIFEST, no_caller_rule, CALLED_USER, "/echo/api/hello"));
-    assert!(denied(CALLER_MANIFEST, CALLER_USER, no_called_rule, "/echo/api/hello"));
-    assert!(denied(CALLER_MANIFEST, CALLER_USER, &no_incoming, "/echo/api/hello"));
-    assert!(denied(CALLER_MANIFEST, CALLER_USER, CALLED_USER, "/other/api/hello"));
+    assert!(!denied(CALLER_MANIFEST, CALLER_USER, CALLED_USER, "/api/hello"));
+    assert!(denied(no_manifest_rule, CALLER_USER, CALLED_USER, "/api/hello"));
+    assert!(denied(CALLER_MANIFEST, no_caller_rule, CALLED_USER, "/api/hello"));
+    assert!(denied(CALLER_MANIFEST, CALLER_USER, no_called_rule, "/api/hello"));
+    assert!(denied(CALLER_MANIFEST, CALLER_USER, &no_incoming, "/api/hello"));
+    assert!(denied(CALLER_MANIFEST, CALLER_USER, CALLED_USER, "/other/hello"));
 }
 
 #[test]
@@ -1198,7 +1195,7 @@ fn lapp_request_needs_an_enabled_called_back() {
         .lapp("echo", MANIFEST, true, Some(&disabled));
     let state = fixture.state();
     assert!(matches!(
-        lapp_request(&state, "/echo/api/hello", None),
+        lapp_request(&state, "/api/hello", None),
         Err(HttpError::Lapp(LappError::NotEnabled(_)))
     ));
 
@@ -1207,7 +1204,7 @@ fn lapp_request_needs_an_enabled_called_back() {
         .lapp("echo", MANIFEST, false, Some(CALLED_USER));
     let state = fixture.state();
     assert!(matches!(
-        lapp_request(&state, "/echo/api/hello", None),
+        lapp_request(&state, "/api/hello", None),
         Err(HttpError::Lapp(LappError::NoBackend(_)))
     ));
 }

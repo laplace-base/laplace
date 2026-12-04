@@ -145,7 +145,7 @@ mod tests {
             uri: Uri {
                 scheme: String::new(),
                 authority: String::new(),
-                path_and_query: "/echo/api/hello?x=1".into(),
+                path_and_query: "/api/hello?x=1".into(),
             },
             version: "HTTP/2.0".into(),
             headers: vec![
@@ -167,7 +167,7 @@ mod tests {
         let request = from_wit_request(wit_request());
 
         assert_eq!(request.method(), http::Method::POST);
-        assert_eq!(request.uri(), "/echo/api/hello?x=1");
+        assert_eq!(request.uri(), "/api/hello?x=1");
         assert_eq!(request.version(), http::Version::HTTP_2);
         assert_eq!(request.headers().len(), 1);
         assert_eq!(request.headers()[http::header::CONTENT_TYPE], "text/plain");
@@ -179,7 +179,7 @@ mod tests {
         let request = into_wit_request(&from_wit_request(wit_request()));
 
         assert!(matches!(request.method, Method::Post));
-        assert_eq!(request.uri.path_and_query, "/echo/api/hello?x=1");
+        assert_eq!(request.uri.path_and_query, "/api/hello?x=1");
         assert_eq!(request.version, "HTTP/2.0");
         assert_eq!(request.headers.len(), 1);
         assert_eq!(request.body, b"body");

@@ -11,13 +11,13 @@ const decoder = new TextDecoder();
  * Sends `action` of the Todo API and gives the tasks it answers with, as TodoMVC items.
  *
  * @param {string} method The HTTP method
- * @param {string} action The path under `/todo/api/`
+ * @param {string} action The path under `/api/` of the Todo lapp
  * @param {*} [body] The JSON body
  */
 async function call(method, action, body) {
     const request = {
         method,
-        uri: `/${LAPP}/api/${action}`,
+        uri: `/api/${action}`,
         version: "HTTP/1.1",
         headers: [{ name: "content-type", value: Array.from(encoder.encode("application/json")) }],
         body: body === undefined ? [] : Array.from(encoder.encode(JSON.stringify(body))),

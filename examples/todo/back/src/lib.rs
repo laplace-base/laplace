@@ -1,4 +1,4 @@
-//! The tasks of the Todo lapp in its database, relative to `/todo/api`:
+//! The tasks of the Todo lapp in its database, relative to `/api`:
 //! - `GET /list` — all tasks;
 //! - `POST /add` — a [`Task`] as JSON, its `id` is ignored;
 //! - `POST /update` — a [`Task`] with its `id`;

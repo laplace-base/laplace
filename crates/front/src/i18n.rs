@@ -11,7 +11,7 @@ use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::JsFuture;
 
 /// Where the files are, in the frontend assets of the launcher.
-const LOCALES_URL: &str = "/laplace/locales";
+const LOCALES_URL: &str = "/locales";
 
 type Messages = HashMap<String, String>;
 

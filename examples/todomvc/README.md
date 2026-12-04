@@ -31,7 +31,7 @@ front = ["lapps_outgoing"]
 
 [[allowed.lapp_requests]]
 lapp_name = "todo"
-outgoing = [{ request = "/todo/api/*" }]
+outgoing = [{ request = "/api/*" }]
 ```
 
 `lapps/config/todo.toml` — the called one, with nothing in its manifest:
@@ -43,5 +43,5 @@ back = ["database", "lapps_incoming"]
 
 [[allowed.lapp_requests]]
 lapp_name = "todomvc"
-incoming = [{ methods = ["get", "post"], request = "/todo/api/*" }]
+incoming = [{ methods = ["get", "post"], request = "/api/*" }]
 ```

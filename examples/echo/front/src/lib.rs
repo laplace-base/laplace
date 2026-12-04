@@ -44,9 +44,9 @@ pub async fn send(message: Vec<u8>) -> Result<(), String> {
 
 #[wasm_bindgen]
 pub async fn router(path: &str) -> String {
-    let path = if path == "/echo/api/" {
+    let path = if path == "/api/" {
         let value = dom::existing::select_element_cast::<HtmlInputElement>("#uri-path input").value();
-        format!("/echo/api/{}", value)
+        format!("/api/{}", value)
     } else {
         path.into()
     };
@@ -83,7 +83,7 @@ fn main_section() -> impl Renderable {
                 <Input id="uri-path" placeholder="URI path" required=true />
                 <Button
                     attrs=(attrs!(
-                        "hx-get" = &"/echo/api/",
+                        "hx-get" = &"/api/",
                         "hx-target" = &"#responses-list",
                         "hx-swap" = &"afterbegin"
                     ))

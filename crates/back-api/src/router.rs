@@ -5,20 +5,18 @@ use http::{Method, Request, Response, StatusCode};
 /// A request handler.
 pub type Handler = fn(Request<Vec<u8>>) -> Response<Vec<u8>>;
 
-/// The path of a request to the backend of a lapp, `/<name>/api/<path>`, without its prefix:
-/// `/<path>`. `None` for a path outside of `/<name>/api`.
+/// The path of a request to the backend of a lapp, `/api/<path>`, without its prefix: `/<path>`.
+/// `None` for a path outside of `/api`. The lapp is the origin of its window, not a part of the
+/// path, so a lapp installed under another name answers the same paths.
 pub fn api_path(path: &str) -> Option<&str> {
-    let rest = path.strip_prefix('/')?;
-    let (_name, rest) = rest.split_once('/')?;
-    let rest = rest.strip_prefix("api")?;
-    match rest {
+    match path.strip_prefix("/api")? {
         "" => Some("/"),
         rest if rest.starts_with('/') => Some(rest),
         _ => None,
     }
 }
 
-/// Routes by method and exact path relative to `/<name>/api` ([`api_path`]).
+/// Routes by method and exact path relative to `/api` ([`api_path`]).
 ///
 /// No route for the path is `404`, a route for it but not for the method is `405`, unless there is
 /// a fallback, which gets both.
@@ -107,30 +105,28 @@ mod tests {
 
     #[test]
     fn api_prefix_is_stripped() {
-        assert_eq!(api_path("/echo/api/hello"), Some("/hello"));
-        assert_eq!(api_path("/echo/api/a/b"), Some("/a/b"));
-        assert_eq!(api_path("/echo/api"), Some("/"));
-        assert_eq!(api_path("/echo/api/"), Some("/"));
-        assert_eq!(api_path("/echo/apix"), None);
-        assert_eq!(api_path("/echo/index.html"), None);
-        assert_eq!(api_path("/echo"), None);
+        assert_eq!(api_path("/api/hello"), Some("/hello"));
+        assert_eq!(api_path("/api/a/b"), Some("/a/b"));
+        assert_eq!(api_path("/api"), Some("/"));
+        assert_eq!(api_path("/api/"), Some("/"));
+        assert_eq!(api_path("/apix"), None);
+        assert_eq!(api_path("/index.html"), None);
+        // The old form with the lapp name is gone.
+        assert_eq!(api_path("/echo/api/hello"), None);
     }
 
     #[test]
     fn routes_by_method_and_path() {
         let router = Router::new().get("/hello", hello).post("/hello", create);
 
-        assert_eq!(router.handle(request(Method::GET, "/echo/api/hello")).body(), b"hello");
+        assert_eq!(router.handle(request(Method::GET, "/api/hello")).body(), b"hello");
+        assert_eq!(router.handle(request(Method::POST, "/api/hello?x=1")).body(), b"create");
         assert_eq!(
-            router.handle(request(Method::POST, "/echo/api/hello?x=1")).body(),
-            b"create"
-        );
-        assert_eq!(
-            router.handle(request(Method::DELETE, "/echo/api/hello")).status(),
+            router.handle(request(Method::DELETE, "/api/hello")).status(),
             StatusCode::METHOD_NOT_ALLOWED
         );
         assert_eq!(
-            router.handle(request(Method::GET, "/echo/api/other")).status(),
+            router.handle(request(Method::GET, "/api/other")).status(),
             StatusCode::NOT_FOUND
         );
         assert_eq!(
@@ -143,8 +139,8 @@ mod tests {
     fn fallback_gets_the_rest() {
         let router = Router::new().get("/hello", hello).fallback(rest);
 
-        assert_eq!(router.handle(request(Method::GET, "/echo/api/hello")).body(), b"hello");
-        assert_eq!(router.handle(request(Method::PUT, "/echo/api/hello")).body(), b"rest");
+        assert_eq!(router.handle(request(Method::GET, "/api/hello")).body(), b"hello");
+        assert_eq!(router.handle(request(Method::PUT, "/api/hello")).body(), b"rest");
         assert_eq!(router.handle(request(Method::GET, "/elsewhere")).body(), b"rest");
     }
 }

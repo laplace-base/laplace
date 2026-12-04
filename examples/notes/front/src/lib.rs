@@ -1,7 +1,7 @@
 //! The Notes lapp frontend: the list of notes with their previews, a note shown as markdown, the
 //! editor of a new or an existing note (its name included, so that saving renames it), and removal.
 //!
-//! Every action is an htmx request to `/notes/api/<action>` that the `client-router` extension hands
+//! Every action is an htmx request to `/api/<action>` that the `client-router` extension hands
 //! to [`router`] with the values of the form; the router calls the back through `handle_http` and
 //! renders the whole `#notes` section anew.
 
@@ -29,7 +29,7 @@ use wingy_hypertext::layout::page::{Page, PageBody};
 use wingy_hypertext::variant::Variant::*;
 use wingy_hypertext_web::init_page_element;
 
-const API: &str = "/notes/api";
+const API: &str = "/api";
 
 /// Every request of the section replaces it with the answer.
 const NOTES: &str = "notes";

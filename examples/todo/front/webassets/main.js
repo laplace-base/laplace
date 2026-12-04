@@ -1,4 +1,4 @@
-import init, * as wasm from "/todo/dist/todo-front.js";
+import init, * as wasm from "/dist/todo-front.js";
 import define_client_router_ext from '/vendor/htmx/client-router.ext.js';
 
 await init();
@@ -10,7 +10,7 @@ async function router(path, event) {
         : { ...event.detail.parameters };
     return await wasm.router(path, JSON.stringify(params));
 }
-define_client_router_ext(htmx, "/todo/api", null, router);
+define_client_router_ext(htmx, "/api", null, router);
 
 let root_html = wasm.render_root();
 let html_fragment = document.createRange().createContextualFragment(root_html);

@@ -713,7 +713,7 @@ pub enum LappSide {
 }
 
 /// A rule of the requests between lapps: the methods, and the path of the request — as it is, or a
-/// prefix ending in `*`: `/todo/api/*`.
+/// prefix ending in `*`: `/api/*`.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct LappRequestRule {
@@ -1631,7 +1631,7 @@ mod tests {
 
             [[required.lapp_requests]]
             lapp_name = "todo"
-            outgoing = [{ methods = ["get", "post"], request = "/todo/api/*" }]
+            outgoing = [{ methods = ["get", "post"], request = "/api/*" }]
             "#,
         )
         .unwrap();
@@ -1642,22 +1642,22 @@ mod tests {
 
             [[allowed.lapp_requests]]
             lapp_name = "todo"
-            outgoing = [{ request = "/todo/api/*" }]
+            outgoing = [{ request = "/api/*" }]
             "#,
         )
         .unwrap();
-        assert!(caller_user.allows_outgoing(&caller, "todo", "POST", "/todo/api/add"));
+        assert!(caller_user.allows_outgoing(&caller, "todo", "POST", "/api/add"));
         // Not in the manifest: another method, path or lapp.
-        assert!(!caller_user.allows_outgoing(&caller, "todo", "DELETE", "/todo/api/add"));
-        assert!(!caller_user.allows_outgoing(&caller, "todo", "GET", "/todo/other"));
-        assert!(!caller_user.allows_outgoing(&caller, "echo", "GET", "/todo/api/list"));
+        assert!(!caller_user.allows_outgoing(&caller, "todo", "DELETE", "/api/add"));
+        assert!(!caller_user.allows_outgoing(&caller, "todo", "GET", "/other"));
+        assert!(!caller_user.allows_outgoing(&caller, "echo", "GET", "/api/list"));
 
         // Without the user rule, or without `lapps_outgoing`.
         let rules = std::mem::take(&mut caller_user.allowed.lapp_requests);
-        assert!(!caller_user.allows_outgoing(&caller, "todo", "GET", "/todo/api/list"));
+        assert!(!caller_user.allows_outgoing(&caller, "todo", "GET", "/api/list"));
         caller_user.allowed.lapp_requests = rules;
         caller_user.deny_front(FrontPermission::LappsOutgoing);
-        assert!(!caller_user.allows_outgoing(&caller, "todo", "GET", "/todo/api/list"));
+        assert!(!caller_user.allows_outgoing(&caller, "todo", "GET", "/api/list"));
 
         // The called one: nothing in its manifest, the user decides.
         let called = LappManifestSettings::default();
@@ -1668,24 +1668,24 @@ mod tests {
 
             [[allowed.lapp_requests]]
             lapp_name = "todomvc"
-            incoming = [{ methods = ["get"], request = "/todo/api/list" }]
+            incoming = [{ methods = ["get"], request = "/api/list" }]
             "#,
         )
         .unwrap();
-        assert!(called_user.allows_incoming(&called, "todomvc", "GET", "/todo/api/list"));
-        assert!(!called_user.allows_incoming(&called, "todomvc", "POST", "/todo/api/list"));
-        assert!(!called_user.allows_incoming(&called, "todomvc", "GET", "/todo/api/list/x"));
-        assert!(!called_user.allows_incoming(&called, "other", "GET", "/todo/api/list"));
+        assert!(called_user.allows_incoming(&called, "todomvc", "GET", "/api/list"));
+        assert!(!called_user.allows_incoming(&called, "todomvc", "POST", "/api/list"));
+        assert!(!called_user.allows_incoming(&called, "todomvc", "GET", "/api/list/x"));
+        assert!(!called_user.allows_incoming(&called, "other", "GET", "/api/list"));
         called_user.deny_back(BackPermission::LappsIncoming);
-        assert!(!called_user.allows_incoming(&called, "todomvc", "GET", "/todo/api/list"));
+        assert!(!called_user.allows_incoming(&called, "todomvc", "GET", "/api/list"));
     }
 
     #[test]
     fn lapp_request_paths_are_checked() {
         let mut settings = LappSettings::default();
         for (request, valid) in [
-            ("/todo/api/*", true),
-            ("/todo/api/list", true),
+            ("/api/*", true),
+            ("/api/list", true),
             ("todo/*", false),
             ("/to*do/*", false),
             ("/todo/**", false),

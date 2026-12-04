@@ -1,7 +1,7 @@
 //! The Todo lapp frontend, after TodoMVC: a new task, the list with marks, in-place editing and
 //! removal, filters, marking all and clearing the completed ones.
 //!
-//! Every action is an htmx request to `/todo/api/<action>` that the `client-router` extension hands to
+//! Every action is an htmx request to `/api/<action>` that the `client-router` extension hands to
 //! [`router`] with the values of the form; the router calls the back through `handle_http` and
 //! renders the whole `#todo` section anew.
 
@@ -29,7 +29,7 @@ use wingy_hypertext::link::Target::*;
 use wingy_hypertext::variant::Variant::*;
 use wingy_hypertext_web::init_page_element;
 
-const API: &str = "/todo/api";
+const API: &str = "/api";
 
 const TODO: &str = "todo";
 const TODO_LIST: &str = "todo-list";

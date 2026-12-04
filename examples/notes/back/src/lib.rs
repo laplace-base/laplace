@@ -1,5 +1,5 @@
 //! The notes of the Notes lapp: markdown files `<name>.md` in its data directory, which is `/` of
-//! the backend. Relative to `/notes/api`:
+//! the backend. Relative to `/api`:
 //! - `GET /list` — all notes, with previews, by name;
 //! - `POST /note` — a [`NoteRequest`]: the note with its whole body;
 //! - `POST /save` — a [`SaveRequest`]: writes a note, new or not, and answers with it;

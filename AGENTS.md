@@ -213,8 +213,8 @@ need its own way to unpack the bundle.
   `lapps.config_root/<name>.toml` (decisions: enabled, autoload, granted permissions, data dir) and
   `lapps.data_root/<name>/` (default data dir), which none of those touch. A lapp name is
   a DNS label — `[a-z0-9-]`, no `-` at either end, at most 63 characters
-  (`laplace_settings::lapp::is_valid_name`), so that it can be a subdomain; `LappsManager::load` silently skips entries
-  starting with `.` and logs an error for other invalid names.
+  (`laplace_settings::lapp::is_valid_name`), so that it can be a subdomain; `LappsManager::load`
+  silently skips entries starting with `.` and logs an error for other invalid names.
 - `examples/<name>/manifest.toml` — per-lapp manifest (`LappManifestSettings`): application metadata,
   and under `[required]` the permissions (`front` / `back`), the network access (`network.http.front` /
   `.back` hosts) and the lapp-to-lapp requests the lapp asks for; database. The host only
@@ -236,11 +236,13 @@ need its own way to unpack the bundle.
   `lapp-<name>://localhost` (`assets::lapp_url`; the launcher URL in `Tauri.toml` is the same), which
   gives each lapp its own origin and web storage on every platform. `start` registers the scheme of
   every registered lapp and of the launcher; its handler (`FsStoredAssets::respond`) reads from
-  `platform.frontend_assets_root` and answers only the window of that lapp, only `/<name>/**` and the
-  shared `/vendor/**`, never outside of the root. A lapp registered after startup would have no scheme
-  until a restart. A lapp window navigates only within its own frontend (`on_navigation`,
-  `assets::is_navigation_allowed`) and opens no new windows (`on_new_window`). The names `laplace` and
-  `vendor` are reserved (`lapp::is_reserved`).
+  `platform.frontend_assets_root` and answers only the window of that lapp, its frontend from the root of
+  its origin (`/<path>` is `<root>/<name>/<path>`) and the shared `/vendor/**`, never outside of
+  them. There is no lapp name in paths: the API of a lapp is `/api/...` and a frontend uses paths from
+  the root (`/dist/…`, `/api`), so a lapp works under any name (`tests/fronts.rs` checks the examples).
+  A lapp registered after startup would have no scheme until a restart. A lapp window navigates only within
+  its own frontend (`on_navigation`, `assets::is_navigation_allowed`) and opens no new windows
+  (`on_new_window`). The names `laplace` and `vendor` are reserved (`lapp::is_reserved`).
 - `crates/app/gen/android/app/src/main/assets/data/Laplace.toml` — the same platform config for the
   Android package, with paths relative to the data directory. It is unpacked once and never
   overwritten afterwards, so on a device the file the app reads is
@@ -257,7 +259,7 @@ render the shell with `render_root()`, insert it into `#root`, `htmx.process`, t
 `define_client_router_ext(htmx, client_api, server_api, router, preproc)` intercepts
 `htmx:configRequest`: requests matching `client_api` (or *not* matching `server_api`) are
 handed to the Rust `router`/`route` function instead of hitting the network. The launcher passes
-`(null, "/api")` — everything is client-routed; echo passes `("/echo/api", null)` — only its API
+`(null, "/api")` — everything is client-routed; echo passes `("/api", null)` — only its API
 prefix is.
 
 UI is written with `hypertext`'s `rsx!` macro plus `wingy-hypertext` components and class
