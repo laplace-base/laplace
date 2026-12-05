@@ -282,6 +282,7 @@ fn item<'a>(lapp: &'a LappInfo, expanded: bool, error: Option<&'a str>) -> impl 
                 @if let Some(description) = &manifest.application.description {
                     <span class="lapp-description">(description)</span>
                 }
+                (identity(lapp))
                 @if !tags.is_empty() {
                     <div class=(CLUSTER, " ", GAP_XS)>
                         @for tag in tags {
@@ -305,6 +306,39 @@ fn item<'a>(lapp: &'a LappInfo, expanded: bool, error: Option<&'a str>) -> impl 
             </div>
         </div>
         (settings::details(lapp, expanded))
+        </div>
+    }
+}
+
+/// What application the lapp is: its id, and its publisher — the name of the manifest with the
+/// fingerprint of the key that proves it, or a mark that nothing does.
+fn identity(lapp: &LappInfo) -> impl Renderable + '_ {
+    let installed = lapp.installed();
+    let publisher = lapp.manifest_settings.application.publisher.as_deref();
+
+    rsx! {
+        <div class=(CLUSTER, " ", GAP_XS, " lapp-identity")>
+            @if let Some(id) = installed.id() {
+                <span class="lapp-id">(id)</span>
+            }
+            @match &lapp.publisher_fingerprint {
+                Some(fingerprint) => {
+                    <span>
+                        (t!("lapps.publisher"))
+                        @if let Some(publisher) = publisher { " " (publisher) }
+                        " " (&fingerprint[..fingerprint.len().min(8)])
+                    </span>
+                }
+                None => {
+                    @if let Some(publisher) = publisher {
+                        <span>(t!("lapps.publisher_unverified", name = publisher))</span>
+                    }
+                    <Badge variant=Warning appearance=Outlined>(t!("lapps.unsigned"))</Badge>
+                }
+            }
+            @if installed.is_id_changed() {
+                <Badge variant=Danger appearance=Outlined>(t!("lapps.id_changed"))</Badge>
+            }
         </div>
     }
 }

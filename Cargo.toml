@@ -51,6 +51,7 @@ js-sys = "0.3"
 laplace-back-api = { path = "crates/back-api" }
 laplace-common-api = { path = "crates/common-api" }
 laplace-front-api = { path = "crates/front-api" }
+laplace-lar = { path = "crates/lar" }
 laplace-settings = { path = "crates/settings" }
 todo-common = { path = "examples/todo/common" }
 notes-common = { path = "examples/notes/common" }
@@ -59,6 +60,7 @@ percent-encoding = "2.3"
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 rusqlite = { version = "0.43", default-features = false, features = ["bundled", "hooks"] }
 rust-i18n = { git = "https://github.com/XX/rust-i18n.git", branch = "runtime_backend"}
+semver = "1.0"
 serde = { version = "1.0", features = ["derive"] }
 serde-wasm-bindgen = "0.6"
 serde_json = "1.0"

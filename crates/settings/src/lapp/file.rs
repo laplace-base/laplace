@@ -4,7 +4,7 @@ use std::{fs, io};
 use thiserror::Error;
 
 use crate::lapp::update::UpdateQuery;
-use crate::lapp::{LappManifestSettings, LappUserSettings};
+use crate::lapp::{self, LappManifestSettings, LappUserSettings};
 
 #[derive(Debug, Error)]
 pub enum LappSettingsError {
@@ -31,6 +31,14 @@ impl LappManifestSettings {
             .required
             .validate_required()
             .map_err(LappSettingsError::Invalid)?;
+
+        if let Some(id) = &settings.application.id
+            && !lapp::install::is_valid_id(id)
+        {
+            return Err(LappSettingsError::Invalid(format!(
+                "the application id '{id}' is not a reverse domain name"
+            )));
+        }
         settings.lapp_name = lapp_name.into();
         Ok(settings)
     }
@@ -249,6 +257,68 @@ mod tests {
             Err(LappSettingsError::Deserialize(_))
         ));
 
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn manifest_id_is_optional_and_checked() {
+        let dir = temp_dir("manifest-id");
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("manifest.toml");
+
+        fs::write(&path, "[application]\ntitle = \"T\"\n").unwrap();
+        assert_eq!(LappManifestSettings::load("t", &path).unwrap().application.id, None);
+
+        fs::write(
+            &path,
+            "[application]\nid = \"org.laplace.todo\"\npublisher = \"Laplace Team\"\n",
+        )
+        .unwrap();
+        let manifest = LappManifestSettings::load("t", &path).unwrap();
+        assert_eq!(manifest.application.id.as_deref(), Some("org.laplace.todo"));
+        assert_eq!(manifest.application.publisher.as_deref(), Some("Laplace Team"));
+
+        fs::write(&path, "[application]\nid = \"todo\"\n").unwrap();
+        assert!(matches!(
+            LappManifestSettings::load("t", &path),
+            Err(LappSettingsError::Invalid(_))
+        ));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn install_record_is_kept_apart_from_the_last_run_version() {
+        use crate::lapp::install::InstallSettings;
+
+        let dir = temp_dir("install");
+        let path = dir.join("todo.toml");
+        let manifest = LappManifestSettings::default();
+
+        let mut user = LappUserSettings::new(&manifest);
+        user.application.app.version = "0.1.0".into();
+        user.install = Some(InstallSettings {
+            id: Some("org.laplace.todo".into()),
+            publisher: None,
+            version: "0.2.0".into(),
+            digest: "ab".into(),
+            installed_at: 1765000000,
+        });
+        user.save(&path).unwrap();
+
+        let read = LappUserSettings::load(&path, &manifest).unwrap();
+        assert_eq!(read.install, user.install);
+        // The version the lapp last ran with is not the installed one: `init` migrates by it.
+        assert_eq!(read.application.app.version, "0.1.0");
+        let content = fs::read_to_string(&path).unwrap();
+        assert!(
+            content.contains("[install]") && !content.contains("publisher"),
+            "{content}"
+        );
+
+        // Without a record there is no section.
+        user.install = None;
+        user.save(&path).unwrap();
+        assert!(!fs::read_to_string(&path).unwrap().contains("[install]"));
         fs::remove_dir_all(dir).unwrap();
     }
 }

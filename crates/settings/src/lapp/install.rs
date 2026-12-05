@@ -1,0 +1,358 @@
+//! The identity of a lapp — what application it is, whatever it is named on this device — and what
+//! an archive may do to the lapps installed: update one of them or be installed as a new one.
+//!
+//! The identity is the `application.id` of the manifest and the publisher: the public key the
+//! signature of the archive is verified with, never anything the manifest says. Without an id, a
+//! lapp is told by its local name.
+
+use serde::{Deserialize, Serialize};
+
+/// Whether `id` is an application id: reverse domain notation, `org.laplace.todo` — at least two
+/// labels of `a-z`, `0-9` and `-`, not at the ends of a label, at most 255 characters.
+pub fn is_valid_id(id: &str) -> bool {
+    id.len() <= 255 && id.split('.').count() >= 2 && id.split('.').all(super::is_valid_name)
+}
+
+/// What a lapp was installed from, in the user decisions (`[install]`): the truth about the lapp
+/// installed, since its manifest on the disk can be edited. A lapp deployed by a build or unpacked
+/// from the package has none, and is taken as unsigned.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct InstallSettings {
+    /// The id of the manifest of the archive, if it had one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    /// The hex of the public key the signature of the archive was verified with; none if it was
+    /// not signed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub publisher: Option<String>,
+    /// The version of the archive. `application.version` of the user decisions is another thing:
+    /// the version the lapp last ran with, for the data migration.
+    pub version: String,
+    /// The hex of the digest of the archive, which does not depend on its compression.
+    pub digest: String,
+    /// Seconds of the Unix time.
+    pub installed_at: u64,
+}
+
+/// An archive to install, as far as its identity goes.
+#[derive(Debug, Clone, Copy)]
+pub struct ArchiveIdentity<'a> {
+    pub id: Option<&'a str>,
+    /// The hex of the public key its signature is verified with.
+    pub publisher: Option<&'a str>,
+    pub version: &'a str,
+    /// The local name the archive proposes.
+    pub proposed_name: &'a str,
+}
+
+/// A lapp on this device, as far as its identity goes.
+#[derive(Debug, Clone, Copy)]
+pub struct InstalledLapp<'a> {
+    pub name: &'a str,
+    pub install: Option<&'a InstallSettings>,
+    /// The id and the version of its manifest on the disk: what is known without `install`.
+    pub manifest_id: Option<&'a str>,
+    pub manifest_version: &'a str,
+}
+
+impl<'a> InstalledLapp<'a> {
+    pub fn id(&self) -> Option<&'a str> {
+        match self.install {
+            Some(install) => install.id.as_deref(),
+            None => self.manifest_id,
+        }
+    }
+
+    pub fn publisher(&self) -> Option<&'a str> {
+        self.install?.publisher.as_deref()
+    }
+
+    pub fn version(&self) -> &'a str {
+        self.install.map_or(self.manifest_version, |install| &install.version)
+    }
+
+    /// Whether the manifest on the disk names another application than the one installed.
+    pub fn is_id_changed(&self) -> bool {
+        self.install
+            .is_some_and(|install| install.id.as_deref() != self.manifest_id)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InstallWarning {
+    /// Both are unsigned: anyone can replace an unsigned lapp.
+    Unsigned,
+    /// The lapp has no installation record: the publisher of the installed version is unknown.
+    UnknownPublisher,
+    /// The archive is older than the lapp: its data may be in a newer format already.
+    Downgrade,
+    /// The same version: a reinstallation.
+    SameVersion,
+    /// A version is not a semantic one, so they are not compared.
+    VersionsNotComparable,
+    /// For a new lapp: an installed lapp of the same id is of another publisher, so this is
+    /// another application with that id.
+    PublisherConflict,
+}
+
+/// A lapp the archive is a version of, by its id or, without ids, by its name.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct UpdateCandidate {
+    pub name: String,
+    /// Whether the archive may update it: not if the publishers differ, or only one is signed.
+    pub can_update: bool,
+    pub warnings: Vec<InstallWarning>,
+}
+
+/// What can be done with an archive: update one of `candidates` — the user chooses which — or,
+/// always, install it as a new lapp under a free name.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct InstallOptions {
+    pub candidates: Vec<UpdateCandidate>,
+    pub new_lapp_warnings: Vec<InstallWarning>,
+    /// Whether the name the archive proposes is free for a new lapp.
+    pub is_proposed_name_free: bool,
+}
+
+pub fn install_options(archive: &ArchiveIdentity, installed: &[InstalledLapp]) -> InstallOptions {
+    let candidates: Vec<_> = installed
+        .iter()
+        .filter(|lapp| match (archive.id, lapp.id()) {
+            (Some(id), Some(lapp_id)) => id == lapp_id,
+            (None, None) => lapp.name == archive.proposed_name,
+            _ => false,
+        })
+        .map(|lapp| {
+            let can_update = archive.publisher == lapp.publisher();
+            let mut warnings = Vec::new();
+            if can_update {
+                if lapp.install.is_none() {
+                    warnings.push(InstallWarning::UnknownPublisher);
+                }
+                if archive.publisher.is_none() {
+                    warnings.push(InstallWarning::Unsigned);
+                }
+                warnings.extend(version_warning(archive.version, lapp.version()));
+            }
+            UpdateCandidate {
+                name: lapp.name.into(),
+                can_update,
+                warnings,
+            }
+        })
+        .collect();
+
+    let new_lapp_warnings = candidates
+        .iter()
+        .any(|candidate| !candidate.can_update)
+        .then_some(InstallWarning::PublisherConflict)
+        .into_iter()
+        .collect();
+
+    InstallOptions {
+        candidates,
+        new_lapp_warnings,
+        is_proposed_name_free: !installed.iter().any(|lapp| lapp.name == archive.proposed_name),
+    }
+}
+
+fn version_warning(new: &str, installed: &str) -> Option<InstallWarning> {
+    use std::cmp::Ordering;
+
+    match (semver::Version::parse(new), semver::Version::parse(installed)) {
+        (Ok(new), Ok(installed)) => match new.cmp(&installed) {
+            Ordering::Less => Some(InstallWarning::Downgrade),
+            Ordering::Equal => Some(InstallWarning::SameVersion),
+            Ordering::Greater => None,
+        },
+        _ => Some(InstallWarning::VersionsNotComparable),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::InstallWarning::*;
+    use super::*;
+
+    const ID: &str = "org.laplace.todo";
+
+    fn install(id: Option<&str>, publisher: Option<&str>, version: &str) -> InstallSettings {
+        InstallSettings {
+            id: id.map(Into::into),
+            publisher: publisher.map(Into::into),
+            version: version.into(),
+            digest: "00".into(),
+            installed_at: 1,
+        }
+    }
+
+    fn archive<'a>(id: Option<&'a str>, publisher: Option<&'a str>, version: &'a str) -> ArchiveIdentity<'a> {
+        ArchiveIdentity {
+            id,
+            publisher,
+            version,
+            proposed_name: "todo",
+        }
+    }
+
+    fn lapp<'a>(
+        name: &'a str,
+        install: Option<&'a InstallSettings>,
+        manifest_id: Option<&'a str>,
+    ) -> InstalledLapp<'a> {
+        InstalledLapp {
+            name,
+            install,
+            manifest_id,
+            manifest_version: "0.1.0",
+        }
+    }
+
+    fn candidate(name: &str, can_update: bool, warnings: &[InstallWarning]) -> UpdateCandidate {
+        UpdateCandidate {
+            name: name.into(),
+            can_update,
+            warnings: warnings.to_vec(),
+        }
+    }
+
+    #[test]
+    fn application_ids() {
+        for valid in ["org.laplace.todo", "a.b", "com.my-site.app2"] {
+            assert!(is_valid_id(valid), "{valid}");
+        }
+        let long = format!("a.{}", "b".repeat(254));
+        for invalid in [
+            "",
+            "todo",
+            "org..todo",
+            ".org.todo",
+            "Org.Todo",
+            "org.-todo",
+            "org.to_do",
+            &long,
+        ] {
+            assert!(!is_valid_id(invalid), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn new_lapp_when_nothing_matches() {
+        let other = install(Some("org.laplace.notes"), None, "0.1.0");
+        let options = install_options(&archive(Some(ID), Some("k1"), "0.1.0"), &[lapp(
+            "notes",
+            Some(&other),
+            None,
+        )]);
+        assert_eq!(options, InstallOptions {
+            candidates: vec![],
+            new_lapp_warnings: vec![],
+            is_proposed_name_free: true,
+        });
+    }
+
+    #[test]
+    fn same_publisher_updates() {
+        let installed = install(Some(ID), Some("k1"), "0.1.0");
+        let lapps = [lapp("todo", Some(&installed), Some(ID))];
+
+        let options = install_options(&archive(Some(ID), Some("k1"), "0.2.0"), &lapps);
+        assert_eq!(options.candidates, [candidate("todo", true, &[])]);
+        // A new lapp is always possible, under another name here.
+        assert!(options.new_lapp_warnings.is_empty() && !options.is_proposed_name_free);
+
+        let older = install_options(&archive(Some(ID), Some("k1"), "0.0.9"), &lapps);
+        assert_eq!(older.candidates, [candidate("todo", true, &[Downgrade])]);
+        let same = install_options(&archive(Some(ID), Some("k1"), "0.1.0"), &lapps);
+        assert_eq!(same.candidates, [candidate("todo", true, &[SameVersion])]);
+        let odd = install_options(&archive(Some(ID), Some("k1"), "next"), &lapps);
+        assert_eq!(odd.candidates, [candidate("todo", true, &[VersionsNotComparable])]);
+    }
+
+    #[test]
+    fn unsigned_updates_unsigned_with_a_warning() {
+        let installed = install(Some(ID), None, "0.1.0");
+        let options = install_options(&archive(Some(ID), None, "0.2.0"), &[lapp(
+            "todo",
+            Some(&installed),
+            Some(ID),
+        )]);
+        assert_eq!(options.candidates, [candidate("todo", true, &[Unsigned])]);
+
+        // No installation record: deployed by a build, with the id of its manifest.
+        let options = install_options(&archive(Some(ID), None, "0.2.0"), &[lapp("todo", None, Some(ID))]);
+        assert_eq!(options.candidates, [candidate("todo", true, &[
+            UnknownPublisher,
+            Unsigned
+        ])]);
+    }
+
+    #[test]
+    fn another_publisher_does_not_update() {
+        let signed = install(Some(ID), Some("k1"), "0.1.0");
+        let unsigned = install(Some(ID), None, "0.1.0");
+
+        for (archive_publisher, installed) in [(Some("k2"), &signed), (None, &signed), (Some("k1"), &unsigned)] {
+            let options = install_options(&archive(Some(ID), archive_publisher, "0.2.0"), &[lapp(
+                "todo",
+                Some(installed),
+                None,
+            )]);
+            assert_eq!(options.candidates, [candidate("todo", false, &[])]);
+            assert_eq!(options.new_lapp_warnings, [PublisherConflict]);
+        }
+        // A signed archive does not update a lapp without a record either.
+        let options = install_options(&archive(Some(ID), Some("k1"), "0.2.0"), &[lapp("todo", None, Some(ID))]);
+        assert_eq!(options.candidates, [candidate("todo", false, &[])]);
+    }
+
+    #[test]
+    fn several_instances_are_all_candidates() {
+        let (first, second, foreign) = (
+            install(Some(ID), Some("k1"), "0.1.0"),
+            install(Some(ID), Some("k1"), "0.3.0"),
+            install(Some(ID), Some("k2"), "0.1.0"),
+        );
+        let lapps = [
+            lapp("todo", Some(&first), None),
+            lapp("todo-next", Some(&second), None),
+            lapp("todo-fork", Some(&foreign), None),
+        ];
+        let options = install_options(&archive(Some(ID), Some("k1"), "0.2.0"), &lapps);
+        assert_eq!(options.candidates, [
+            candidate("todo", true, &[]),
+            candidate("todo-next", true, &[Downgrade]),
+            candidate("todo-fork", false, &[]),
+        ]);
+        assert_eq!(options.new_lapp_warnings, [PublisherConflict]);
+    }
+
+    #[test]
+    fn without_ids_lapps_are_told_by_name() {
+        let named = install(None, None, "0.1.0");
+        let with_id = install(Some(ID), None, "0.1.0");
+
+        let options = install_options(&archive(None, None, "0.2.0"), &[
+            lapp("todo", Some(&named), None),
+            lapp("other", Some(&named), None),
+        ]);
+        assert_eq!(options.candidates, [candidate("todo", true, &[Unsigned])]);
+
+        // An archive without an id is not a version of a lapp with one, nor the other way round.
+        let options = install_options(&archive(None, None, "0.2.0"), &[lapp("todo", Some(&with_id), None)]);
+        assert!(options.candidates.is_empty() && !options.is_proposed_name_free);
+        let options = install_options(&archive(Some(ID), None, "0.2.0"), &[lapp("todo", Some(&named), None)]);
+        assert!(options.candidates.is_empty());
+    }
+
+    #[test]
+    fn record_is_the_truth_about_the_installed_lapp() {
+        let installed = install(Some(ID), None, "0.1.0");
+        assert!(!lapp("todo", Some(&installed), Some(ID)).is_id_changed());
+        assert!(lapp("todo", Some(&installed), Some("org.other.app")).is_id_changed());
+        assert!(!lapp("todo", None, Some(ID)).is_id_changed());
+        assert_eq!(lapp("todo", Some(&installed), Some("org.other.app")).id(), Some(ID));
+    }
+}

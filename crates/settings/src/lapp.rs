@@ -10,6 +10,7 @@ use crate::lapp::update::{HttpHostUpdate, UpdateQuery};
 pub mod access;
 #[cfg(feature = "io")]
 pub mod file;
+pub mod install;
 pub mod network;
 pub mod update;
 
@@ -50,6 +51,14 @@ pub fn is_valid_name(name: &str) -> bool {
 #[derive(Debug, Default, Clone, Deserialize, Serialize)]
 #[serde(default)]
 pub struct ApplicationSettings {
+    /// The application id, reverse domain notation: what application the lapp is, whatever its
+    /// local name ([`install::is_valid_id`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    /// The name of the publisher, for show only: it proves nothing, the signature of the archive
+    /// does.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub publisher: Option<String>,
     #[serde(default)]
     pub version: String,
     pub title: String,
@@ -894,6 +903,9 @@ impl LappManifestSettings {
 pub struct LappUserSettings {
     pub application: ApplicationUserSettings,
     pub allowed: LappSettings,
+    /// What the lapp was installed from; none for a lapp deployed by a build or unpacked.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub install: Option<install::InstallSettings>,
 }
 
 impl LappUserSettings {
@@ -1299,9 +1311,22 @@ pub struct LappInfo {
     #[serde(default)]
     pub has_backend: bool,
     pub is_running: bool,
+    /// The fingerprint of the key of the publisher, for show; none for an unsigned lapp.
+    #[serde(default)]
+    pub publisher_fingerprint: Option<String>,
 }
 
 impl LappInfo {
+    /// The lapp as far as its identity goes.
+    pub fn installed(&self) -> install::InstalledLapp<'_> {
+        install::InstalledLapp {
+            name: &self.name,
+            install: self.user_settings.install.as_ref(),
+            manifest_id: self.manifest_settings.application.id.as_deref(),
+            manifest_version: &self.manifest_settings.application.version,
+        }
+    }
+
     /// The title of the lapp: the user's one, else the manifest one, else the lapp name.
     pub fn title(&self) -> &str {
         [self.user_settings.title(), self.manifest_settings.title()]

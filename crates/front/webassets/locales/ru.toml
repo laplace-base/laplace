@@ -56,3 +56,7 @@
 "permissions.back.database" = "Своя база данных"
 "permissions.back.lapps_incoming" = "Запросы других лаппов"
 "permissions.back.lapps_outgoing" = "Запросы к другим лаппам"
+"lapps.publisher" = "Издатель:"
+"lapps.publisher_unverified" = "Издатель (не подтверждён): %{name}"
+"lapps.unsigned" = "не подписан"
+"lapps.id_changed" = "манифест называет не то приложение, которое установлено"

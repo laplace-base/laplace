@@ -135,6 +135,12 @@ pub fn fingerprint(public_key: &VerifyingKey) -> String {
     hex(&Sha256::digest(public_key.as_bytes())[..16])
 }
 
+/// The [`fingerprint`] of the public key written as hex, as the installation record keeps it.
+pub fn fingerprint_of_hex(public_key: &str) -> Option<String> {
+    let key = VerifyingKey::from_bytes(&hex_decode::<32>(public_key)?).ok()?;
+    Some(fingerprint(&key))
+}
+
 /// A lapp archive in memory: its files by their paths, and its signature.
 #[derive(Debug, Clone, Default)]
 pub struct Lar {

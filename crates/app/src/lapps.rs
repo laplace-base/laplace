@@ -80,6 +80,17 @@ impl Lapp {
         let path = settings.user_config_path(name);
         match LappUserSettings::load(&path, &manifest_settings) {
             Ok(user_settings) => {
+                // The record is the truth about the lapp installed; the manifest can be edited.
+                if let Some(install) = &user_settings.install
+                    && install.id != manifest_settings.application.id
+                {
+                    log::warn!(
+                        "Lapp '{name}' is installed as {:?}, but its manifest says {:?}",
+                        install.id,
+                        manifest_settings.application.id
+                    );
+                }
+
                 let back_path = LappState::back_path(lapp_dir);
                 Ok(Self::new(
                     manifest_settings,
@@ -123,12 +134,17 @@ impl Lapp {
     }
 
     pub fn info(&self, name: &str) -> LappInfo {
+        let user_settings = self.user_settings_read().clone();
         LappInfo {
             name: name.into(),
             manifest_settings: self.manifest_settings.clone(),
-            user_settings: self.user_settings_read().clone(),
             has_backend: self.back_path.is_some(),
             is_running: self.is_running(),
+            publisher_fingerprint: user_settings
+                .install
+                .as_ref()
+                .and_then(|install| laplace_lar::fingerprint_of_hex(install.publisher.as_deref()?)),
+            user_settings,
         }
     }
 

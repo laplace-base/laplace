@@ -1,4 +1,5 @@
 [application]
+id = "org.laplace.notes"
 title = "Notes"
 version = "0.1.0"
 description = "The Notes local-first web app example: markdown files in the data directory"

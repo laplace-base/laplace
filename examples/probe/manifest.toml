@@ -1,4 +1,5 @@
 [application]
+id = "org.laplace.probe"
 title = "Probe"
 description = "A test backend"
 

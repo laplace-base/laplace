@@ -2804,6 +2804,7 @@ dependencies = [
  "http-body-util",
  "jni",
  "laplace-common-api",
+ "laplace-lar",
  "laplace-settings",
  "log",
  "percent-encoding",
@@ -2894,6 +2895,7 @@ name = "laplace-settings"
 version = "0.1.0"
 dependencies = [
  "config",
+ "semver",
  "serde",
  "serde_json",
  "serde_with",

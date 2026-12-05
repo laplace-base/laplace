@@ -1,4 +1,5 @@
 [application]
+id = "org.laplace.todomvc"
 title = "TodoMVC"
 version = "0.1.0"
 description = "TodoMVC in vanilla JS on the backend of the Todo lapp"

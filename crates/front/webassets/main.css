@@ -59,3 +59,8 @@
 .checkbox-group-items {
   clear: both;
 }
+
+.lapp-identity {
+  color: var(--wa-color-text-quiet);
+  font-size: var(--wa-font-size-s);
+}

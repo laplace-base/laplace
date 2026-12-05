@@ -57,3 +57,7 @@
 "permissions.back.database" = "Its database"
 "permissions.back.lapps_incoming" = "Requests of other lapps"
 "permissions.back.lapps_outgoing" = "Requests to other lapps"
+"lapps.publisher" = "Publisher:"
+"lapps.publisher_unverified" = "Publisher (unverified): %{name}"
+"lapps.unsigned" = "unsigned"
+"lapps.id_changed" = "the manifest names another application than the one installed"
