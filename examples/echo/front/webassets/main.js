@@ -1,4 +1,4 @@
-import init, * as wasm from "/dist/echo-front.js";
+import init, * as wasm from "/dist/front.js";
 import define_client_router_ext from '/vendor/htmx/client-router.ext.js';
 import define_back_channel_ext from '/vendor/htmx/back-channel.ext.js';
 

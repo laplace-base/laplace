@@ -26,6 +26,7 @@ lapp's `handler.handle`. The Tauri window *label* is the lapp name — that is h
 | `crates/app` | `laplace-app` | Tauri host: CLI, settings load, wasmtime lapp manager, Tauri commands, asset provider |
 | `crates/front` | `laplace-front` | The Laplace launcher UI, compiled to wasm: the lapps of `get_lapps` (`laplace-settings` without `io`), opened and stopped through htmx requests its async `route` answers; strings: English built in (`crates/front/locales/en.toml`, `rust-i18n`), other languages loaded at run time from `crates/front/webassets/locales/<lang>.toml` listed in its `index.toml` — a new language needs no rebuild; `tests/locales.rs` checks every language has exactly the keys of English, the index lists every file and every `t!("…")` key exists |
 | `crates/settings` | `laplace-settings` | `Laplace.toml` (platform), lapp `manifest.toml` and user decision schemas, shared by host and front; file IO behind the `io` feature |
+| `crates/lar` | `laplace-lar` | The lapp archive `.lar` (`docs/lar.md`): reading with checks and limits, ed25519 signing and verifying, unpacking; the `lar` binary (feature `cli`, which alone needs `clap`) makes a key, packs a deployed lapp (`cargo make -e APP_NAME=<name> lar`, key from `LAPLACE_LAR_KEY`) and verifies an archive |
 | `crates/common-api` | `laplace-common-api` | Serde-able `http::{Request,Response,Header}` shared by host and front |
 | `crates/front-api` | `laplace-front-api` | wasm-side bindings to `window.__TAURI__.core.invoke` |
 | `crates/back-api` | `laplace-back-api` | SDK of lapp backs: `wit_bindgen::generate!` bindings, trait `Lapp` + `export!`, WIT ↔ `http` conversion, `Router` |
@@ -37,7 +38,7 @@ lapp's `handler.handle`. The Tauri window *label* is the lapp name — that is h
 | `wit/` | — | The WIT package `laplace:lapp` every lapp back is built for; the bindings are generated at compile time (`laplace-back-api`), nothing is committed |
 | `webassets/vendor` | — | Vendored htmx + wingy CSS, deployed as the `vendor` "app" |
 | `crates/app/gen/android` | — | Generated-but-committed Android Studio project (`cargo tauri android init`); `app/src/main/assets/data/` is what the app unpacks at startup |
-| `lapps/` | — | Gitignored. **Build output**: `lapps/back/<name>/{manifest.toml,<name>-back.wasm}`, `lapps/front/<name>/`. **Runtime, user-owned, never touched by `cargo make`**: `lapps/config/<name>.toml`, `lapps/data/<name>/` (see Configuration) |
+| `lapps/` | — | Gitignored. **Build output**: `lapps/back/<name>/{manifest.toml,back.wasm}`, `lapps/front/<name>/`. **Runtime, user-owned, never touched by `cargo make`**: `lapps/config/<name>.toml`, `lapps/data/<name>/` (see Configuration) |
 | `docs/` | — | Architecture, domain glossary and requirements (Russian); read before design work |
 | `issues/` | — | Task files (Russian): open ones at the top level, `done/`, `deferred/`; `26-10-01 migration plan.md` is the roadmap of porting the old Laplace (`../old/laplace`) features |
 
@@ -75,10 +76,11 @@ without that cfg will fail to link.
 The pipeline per app (`APP_NAME`) is: `build-front` → `wasm-bindgen` into `target/dist` →
 `wasm-opt` → copy `webassets/**` and `target/dist/*` into `lapps/front/<APP_NAME>/`.
 Backs go `cargo build --target wasm32-wasip2` (the `wasm32-wasip2` target must be installed) →
-copy to `lapps/back/<APP_NAME>/<APP_NAME>-back.wasm`.
-Both `front` and `back` also run `deploy-manifest`, which copies the lapp manifest
-`examples/<APP_NAME>/manifest.toml` to `lapps/back/<APP_NAME>/manifest.toml` — every lapp
-has that directory, with a backend or not.
+copy to `lapps/back/<APP_NAME>/back.wasm`; the front goes to `lapps/front/<APP_NAME>/dist/front{.js,_bg.wasm}`
+(`wasm-bindgen --out-name front`, through `target/dist/<APP_NAME>/`). No file name has the lapp name
+in it, so a lapp works under any name. Both `front` and `back` also run `deploy-manifest`, which
+copies the lapp manifest `examples/<APP_NAME>/manifest.toml` to `lapps/back/<APP_NAME>/manifest.toml` —
+every lapp has that directory, with a backend or not.
 
 CI (`.github/workflows/ci.yml`) runs only `cargo make lint` and `cargo make test`.
 
@@ -87,8 +89,8 @@ Host tests live in `crates/app/tests/` and run real lapp backends through
 builds temporary lapp roots (`Fixture`) with the manifests and user settings a test needs and the
 built echo component copied in as each lapp's backend (`Fixture::lapp_with_back` picks another one:
 `examples/probe` loops on `/loop` and runs out of memory on `/alloc`), so `cargo make test` first
-builds and deploys the components (`test-backs`); a new backend a test needs goes there too. Plain `cargo test` fails on
-a missing component.
+builds and deploys the components (`test-backs`); a new backend a test needs goes there too. Plain
+`cargo test` fails on a missing component.
 
 **Agents: run builds quietly.** A full build prints hundreds of `Compiling …` lines that only waste
 context, so suppress the progress output and keep only warnings, errors and test results:
@@ -208,7 +210,7 @@ need its own way to unpack the bundle.
   so `log.spec = "info, lapp::echo=debug"` tunes one lapp. Path is
   overridable with `-c/--config`. Env overrides use the `LAPLACE__` prefix, e.g. `LAPLACE__PLATFORM__LANG=ru`.
 - A lapp lives in four roots (`docs/architecture.md`, «Раскладка на диске»): the author's
-  `lapps.back_root/<name>/` (`manifest.toml` + optional `<name>-back.wasm`) and
+  `lapps.back_root/<name>/` (`manifest.toml` + optional `back.wasm`) and
   `platform.frontend_assets_root/<name>/`, replaced by builds, unpacking and installs; the user's
   `lapps.config_root/<name>.toml` (decisions: enabled, autoload, granted permissions, data dir) and
   `lapps.data_root/<name>/` (default data dir), which none of those touch. A lapp name is

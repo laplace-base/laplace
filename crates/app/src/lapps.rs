@@ -80,7 +80,7 @@ impl Lapp {
         let path = settings.user_config_path(name);
         match LappUserSettings::load(&path, &manifest_settings) {
             Ok(user_settings) => {
-                let back_path = LappState::back_path(lapp_dir, name);
+                let back_path = LappState::back_path(lapp_dir);
                 Ok(Self::new(
                     manifest_settings,
                     user_settings,
@@ -275,8 +275,8 @@ pub struct LappState {
 }
 
 impl LappState {
-    pub fn back_path(root_path: impl AsRef<Path>, name: &str) -> PathBuf {
-        root_path.as_ref().join(format!("{name}-back.wasm"))
+    pub fn back_path(root_path: impl AsRef<Path>) -> PathBuf {
+        root_path.as_ref().join("back.wasm")
     }
 
     /// A new instance of the compiled backend `pre`; the lapp settings are not its concern.

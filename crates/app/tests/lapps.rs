@@ -51,18 +51,18 @@ impl Fixture {
     }
 
     /// A lapp whose backend is the built component of the example `back`.
-    fn lapp_with_back(self, name: &str, manifest: &str, back: Option<&str>, user_config: Option<&str>) -> Self {
+    fn lapp_with_back(self, name: &str, manifest: &str, back_name: Option<&str>, user_config: Option<&str>) -> Self {
         let settings = self.settings();
         let lapp_back_dir = settings.back_root.join(name);
 
         fs::create_dir_all(&lapp_back_dir).unwrap();
         fs::write(lapp_back_dir.join("manifest.toml"), manifest).unwrap();
 
-        if let Some(back) = back {
+        if let Some(back_name) = back_name {
             let built =
-                PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("../../lapps/back/{back}/{back}-back.wasm"));
-            fs::copy(&built, lapp_back_dir.join(format!("{name}-back.wasm")))
-                .unwrap_or_else(|err| panic!("'{back}' is not built, run `cargo make test`: {err}"));
+                PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("../../lapps/back/{back_name}/back.wasm"));
+            fs::copy(&built, lapp_back_dir.join("back.wasm"))
+                .unwrap_or_else(|err| panic!("'{back_name}' is not built, run `cargo make test`: {err}"));
         }
 
         if let Some(user_config) = user_config {
@@ -338,7 +338,7 @@ fn restarted_backend_is_not_compiled_again() {
     assert!(get(&state, "echo").is_ok());
 
     // Without the component file only the compiled backend can answer.
-    fs::remove_file(fixture.settings().back_root.join("echo/echo-back.wasm")).unwrap();
+    fs::remove_file(fixture.settings().back_root.join("echo/back.wasm")).unwrap();
     for enabled in [false, true] {
         state
             .lapps
@@ -545,7 +545,7 @@ fn backend_of_another_contract_is_not_started() {
         (instance $handler (export "handle" (func $handle)))
         (export "laplace:http/by-client-handler" (instance $handler))
     )"#;
-    fs::write(fixture.settings().back_root.join("old/old-back.wasm"), old).unwrap();
+    fs::write(fixture.settings().back_root.join("old/back.wasm"), old).unwrap();
     let state = fixture.state();
 
     let result = get(&state, "old");

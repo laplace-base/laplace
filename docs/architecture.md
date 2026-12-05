@@ -33,7 +33,7 @@ Laplace — платформа local-first веб-приложений. Поль
 │                                       State { lapps: LappsManager — реестр лаппов }   │
 │                                                    │                                  │
 │   FsStoredAssets ◄── lapp-<name>://… (ассеты окна) ▼ wasmtime (component model)       │
-│   читает platform.frontend_assets_root      echo-back.wasm: export handler            │
+│   читает platform.frontend_assets_root      back.wasm: export handler                 │
 │                                                                                       │
 └───────────────────────────────────────────────────────────────────────────────────────┘
 ```
@@ -228,8 +228,8 @@ cookie внешних сайтов, которые в одном профиле 
 ```
 Laplace.toml                        платформенный конфиг (на Android — Documents/Laplace/Laplace.toml)
 lapps/back/<name>/manifest.toml     манифест лаппа; каталог есть у каждого лаппа
-lapps/back/<name>/<name>-back.wasm  back лаппа, необязательный
-lapps/front/<name>/index.html       фронт лаппа: webassets + dist/<name>-front{.js,_bg.wasm}
+lapps/back/<name>/back.wasm         back лаппа, необязательный
+lapps/front/<name>/index.html       фронт лаппа: webassets + dist/front{.js,_bg.wasm}
 lapps/front/vendor/                 htmx, wingy
 lapps/config/<name>.toml            решения пользователя о лаппе
 lapps/data/<name>/                  каталог данных лаппа по умолчанию
@@ -292,7 +292,7 @@ stderr — `warn`, одна запись на строку, так что выв
 версии пакета ломает собранные back-и. Хост при компиляции проверяет экспорт `handler` нужной версии
 и отказывает back-у другого контракта понятной ошибкой `LappError::Start`. Импорты возможностей
 (этапы 3–5) объявляются в мире `back` все; собранный компонент сохраняет только те, что вызывает его
-код (проверено: импорт мира, который echo не вызывает, в `echo-back.wasm` не попадает), а хост
+код (проверено: импорт мира, который echo не вызывает, в `back.wasm` echo не попадает), а хост
 линкует все.
 
 Возможности back-у даёт реестр при запуске инстанса (`InstanceContext`: действующие права back-а,
