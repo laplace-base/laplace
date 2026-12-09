@@ -18,9 +18,12 @@ use wingy_hypertext::variant::Variant::*;
 use wingy_hypertext_web::component::callout::listen_close_callout;
 use wingy_hypertext_web::component::checkbox::init_checkboxes;
 use wingy_hypertext_web::component::dropdown::{init_dropdowns, listen_dropdowns};
+use wingy_hypertext_web::component::file_input::{init_file_inputs, listen_file_inputs};
 use wingy_hypertext_web::layout::details::{init_details, listen_details};
+use wingy_hypertext_web::layout::dialog::{init_dialogs, listen_dialogs};
 use wingy_hypertext_web::{init_page_element, listen_click_actions};
 
+mod add;
 mod api;
 mod i18n;
 mod lapps;
@@ -64,6 +67,8 @@ pub fn init() {
     listen_close_callout();
     listen_details();
     listen_dropdowns();
+    listen_dialogs();
+    listen_file_inputs();
     reinit();
 }
 
@@ -73,6 +78,8 @@ pub fn reinit() {
     init_checkboxes();
     init_details();
     init_dropdowns();
+    init_dialogs();
+    init_file_inputs();
 }
 
 /// Answers an htmx request of the launcher page.
@@ -81,6 +88,8 @@ pub async fn route(path: &str, params: &str) -> String {
     let params: std::collections::HashMap<String, String> = serde_json::from_str(params).unwrap_or_default();
     if path == "/lang" {
         change_lang(params.get("lang").map(String::as_str).unwrap_or_default()).await
+    } else if let Some(html) = add::route(path, &params).await {
+        html
     } else {
         lapps::route(path, &params).await.unwrap_or_else(|| {
             log::error!("Unknown route '{path}'");
@@ -122,8 +131,8 @@ fn menu() -> impl Renderable {
             (lang == &*current, name, vals)
         })
         .collect();
-    let add_hint = t!("menu.add_lapp_hint");
     let title = t!("menu.title");
+    let add_dialog = format!("open {}", add::DIALOG_ID);
 
     rsx! {
         <Dropdown>
@@ -146,7 +155,7 @@ fn menu() -> impl Renderable {
                         <DropdownItemLabel>(name)</DropdownItemLabel>
                     </DropdownItem>
                 }
-                <DropdownItem disabled=true attrs=(attrs!("title" = &add_hint))>
+                <DropdownItem attrs=(attrs!("data-dialog" = &add_dialog))>
                     <DropdownItemLabel>(t!("menu.add_lapp"))</DropdownItemLabel>
                 </DropdownItem>
             </DropdownMenu>
@@ -184,6 +193,7 @@ fn page(error: Option<&str>) -> impl Renderable + '_ {
                         }
                     </div>
                     (main_section(""))
+                    (add::dialog())
                 </main>
                 <aside>
                 </aside>

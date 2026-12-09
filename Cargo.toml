@@ -56,6 +56,7 @@ laplace-settings = { path = "crates/settings" }
 todo-common = { path = "examples/todo/common" }
 notes-common = { path = "examples/notes/common" }
 log = "0.4"
+papaya = "0.2"
 percent-encoding = "2.3"
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 rusqlite = { version = "0.43", default-features = false, features = ["bundled", "hooks"] }

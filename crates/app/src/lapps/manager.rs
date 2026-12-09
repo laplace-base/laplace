@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::MutexGuard;
 use std::time::{Duration, Instant};
@@ -8,6 +7,7 @@ use anyhow::anyhow;
 use laplace_settings::laplace::LappsSettings;
 use laplace_settings::lapp::update::UpdateQuery;
 use laplace_settings::lapp::{self, LappInfo, LappSide};
+use papaya::{HashMap, LocalGuard};
 use wasmtime::component::{HasSelf, Linker};
 use wasmtime::{Config, Engine};
 
@@ -60,11 +60,13 @@ pub struct LappsManager {
     data_root: PathBuf,
     limits: InstanceLimits,
     linker: Linker<WasiStates>,
+    /// The registry: lapps are added, replaced and removed while the platform runs.
     lapps: HashMap<String, Lapp>,
+    settings: LappsSettings,
 }
 
 impl LappsManager {
-    fn new(settings: &LappsSettings) -> Self {
+    fn new(settings: LappsSettings) -> Self {
         let mut config = Config::new();
         config.epoch_interruption(true);
 
@@ -89,22 +91,21 @@ impl LappsManager {
                     .unwrap_or(usize::MAX),
             },
             linker,
-            lapps: HashMap::new(),
+            lapps: HashMap::new(), // RwLock::new(HashMap::new()),
+            settings,
         }
     }
 
     /// Registers the founded lapps and starts the backends of those that are enabled and autoloaded.
     ///
     /// A lapp whose manifest or user settings cannot be read is skipped with an error in the log.
-    pub fn load(settings: &LappsSettings) -> Self {
-        let mut manager = Self::new(settings);
+    pub fn load(settings: LappsSettings) -> Self {
+        let back_root = settings.back_root.clone();
+        let manager = Self::new(settings);
 
-        let Ok(read_dir) = fs::read_dir(&settings.back_root).inspect_err(|err| {
-            log::error!(
-                "Failed to read the lapps directory '{}': {err}",
-                settings.back_root.display()
-            )
-        }) else {
+        let Ok(read_dir) = fs::read_dir(&back_root)
+            .inspect_err(|err| log::error!("Failed to read the lapps directory '{}': {err}", back_root.display()))
+        else {
             return manager;
         };
 
@@ -112,7 +113,7 @@ impl LappsManager {
             let Ok(entry) = entry.inspect_err(|err| {
                 log::error!(
                     "Failed to read an entry of the lapps directory '{}': {err}",
-                    settings.back_root.display()
+                    back_root.display()
                 )
             }) else {
                 continue;
@@ -148,121 +149,64 @@ impl LappsManager {
                 continue;
             }
 
-            if let Some(allowed_lapps) = &settings.allowed
+            if let Some(allowed_lapps) = &manager.settings().allowed
                 && !allowed_lapps.contains(&lapp_name)
             {
                 continue;
             }
 
-            let Ok(lapp) = Lapp::read(settings, &lapp_name, &lapp_dir)
+            let Ok(lapp) = Lapp::read(manager.settings(), &lapp_name, &lapp_dir)
                 .inspect_err(|err| log::error!("Failed to register lapp '{lapp_name}': {err}"))
             else {
                 continue;
             };
 
-            manager.lapps.insert(lapp_name, lapp);
+            manager.lapps.pin().insert(lapp_name, lapp);
         }
 
-        for (name, lapp) in &manager.lapps {
-            if lapp.is_startup_active()
-                && let Err(err) = manager.instance(name, lapp)
-            {
-                log::error!("{err}");
+        {
+            let lapps = manager.lapps.pin();
+            for (name, lapp) in &lapps {
+                if lapp.is_startup_active()
+                    && let Err(err) = manager.instance(name, lapp)
+                {
+                    log::error!("{err}");
+                }
             }
+            log::info!("Registered {} lapps", lapps.len());
         }
-        log::info!("Registered {} lapps", manager.lapps.len());
 
         manager
     }
 
-    pub fn lapp(&self, name: &str) -> Option<&Lapp> {
-        self.lapps.get(name)
-    }
-
-    pub fn names(&self) -> impl Iterator<Item = &str> {
-        self.lapps.keys().map(String::as_str)
+    pub fn settings(&self) -> &LappsSettings {
+        &self.settings
     }
 
     /// Whether the backend of the lapp `name` has an instance.
     pub fn is_running(&self, name: &str) -> bool {
-        self.lapp(name).is_some_and(Lapp::is_running)
+        self.lapps.pin().get(name).is_some_and(|lapp| lapp.is_running())
     }
 
     /// The registered lapps, sorted by name.
     pub fn lapps(&self) -> Vec<LappInfo> {
-        let mut lapps: Vec<_> = self.lapps.iter().map(|(name, lapp)| lapp.info(name)).collect();
+        let mut lapps: Vec<_> = self./*registry()*/lapps.pin().iter().map(|(name, lapp)| lapp.info(name)).collect();
         lapps.sort_by(|a, b| a.name.cmp(&b.name));
         lapps
     }
 
-    /// Applies `query` to the user settings of its lapp, saves them and returns the applied part.
-    ///
-    /// Disabling the lapp or changing its permissions stops its running backend; the next one is
-    /// started as usual, on the first request.
-    pub fn update_lapp(&self, query: UpdateQuery) -> LappResult<(&Lapp, UpdateQuery)> {
-        let name = &query.lapp_name;
-        let lapp = self.lapp(name).ok_or_else(|| LappError::NotFound(name.clone()))?;
-
-        let updated = {
-            let mut user_settings = lapp.user_settings_write();
-
-            // Changed in a copy, so that a failed save leaves the registry as the file is.
-            let mut changed = user_settings.clone();
-            let updated = changed
-                .update(query, &lapp.manifest_settings, &lapp.user_config_path)
-                .map_err(|error| LappError::SaveUserSettings {
-                    path: lapp.user_config_path.clone(),
-                    error,
-                })?;
-            *user_settings = changed;
-            updated
-        };
-
-        let stops = updated.enabled == Some(false)
-            || updated.allow_permission.is_some()
-            || updated.deny_permission.is_some()
-            || updated.changes_hosts_of(LappSide::Back);
-
-        if stops && lapp.lock_instance().take().is_some() {
-            log::debug!("Stop lapp '{}'", lapp.manifest_settings.lapp_name);
-        }
-
-        Ok((lapp, updated))
-    }
-
     pub fn restart_lapp(&self, name: &str) -> LappResult<()> {
-        let lapp = self.stop_lapp(name)?;
+        let lapps = self.guard();
+        let lapp = lapps.stop_lapp(name)?;
         self.instance(name, lapp).map(drop)?;
 
         Ok(())
     }
 
-    /// Stops the backend of the lapp `name`, waiting for a call in progress; the next request starts
-    /// it anew. The user decisions are not changed, and an open window stays open.
-    pub fn stop_lapp(&self, name: &str) -> LappResult<&Lapp> {
-        let lapp = self.lapp(name).ok_or_else(|| LappError::NotFound(name.into()))?;
-
-        if lapp.lock_instance().take().is_some() {
-            log::debug!("Stop lapp '{name}'");
-        }
-
-        Ok(lapp)
-    }
-
-    /// Whether a window may be opened for the lapp `name`.
-    pub fn check_open(&self, name: &str) -> LappResult<&Lapp> {
-        let lapp = self.lapp(name).ok_or_else(|| LappError::NotFound(name.into()))?;
-
-        if lapp.user_settings_read().enabled() {
-            Ok(lapp)
-        } else {
-            Err(LappError::NotEnabled(name.into()))
-        }
-    }
-
     /// Hands a request of the frontend of the lapp `name` to its backend, starting it if needed.
     pub fn handle_http(&self, name: &str, request: &Request) -> LappResult<Response> {
-        let lapp = self.lapp(name).ok_or_else(|| LappError::NotFound(name.into()))?;
+        let lapps = self.guard();
+        let lapp = lapps.lapp(name).ok_or_else(|| LappError::NotFound(name.into()))?;
         lapp.check_invoke_back(name)?;
         self.call_handle(name, lapp, request)
     }
@@ -279,7 +223,8 @@ impl LappsManager {
         let method = http::convert::to_method_name(&request.method);
         let path = request.uri.path_and_query.split('?').next().unwrap_or_default();
 
-        let caller_lapp = self.lapp(caller).ok_or_else(|| LappError::NotFound(caller.into()))?;
+        let lapps = self.guard();
+        let caller_lapp = lapps.lapp(caller).ok_or_else(|| LappError::NotFound(caller.into()))?;
         let target = {
             let user_settings = caller_lapp.user_settings_read();
             if !user_settings.enabled() {
@@ -303,7 +248,7 @@ impl LappsManager {
             format!(" (bound to '{requested}' of its manifest)")
         };
 
-        let Some(target_lapp) = self.lapp(&target) else {
+        let Some(target_lapp) = lapps.lapp(&target) else {
             return Err(LappError::NotFound(target));
         };
 
@@ -352,7 +297,8 @@ impl LappsManager {
     /// Subscribes the window of the lapp `name` to the messages of its backend, instead of the
     /// subscriber before.
     pub fn subscribe(&self, name: &str, subscriber: Subscriber) -> LappResult<()> {
-        let lapp = self.lapp(name).ok_or_else(|| LappError::NotFound(name.into()))?;
+        let lapps = self.guard();
+        let lapp = lapps.lapp(name).ok_or_else(|| LappError::NotFound(name.into()))?;
         lapp.check_invoke_back(name)?;
         lapp.front.set(subscriber);
         Ok(())
@@ -360,7 +306,8 @@ impl LappsManager {
 
     /// Hands a message of the frontend of the lapp `name` to `on-message` of its backend.
     pub fn send_to_back(&self, name: &str, message: &[u8]) -> LappResult<()> {
-        let lapp = self.lapp(name).ok_or_else(|| LappError::NotFound(name.into()))?;
+        let lapps = self.guard();
+        let lapp = lapps.lapp(name).ok_or_else(|| LappError::NotFound(name.into()))?;
         lapp.check_invoke_back(name)?;
 
         let mut instance = self.instance(name, lapp)?;
@@ -424,5 +371,106 @@ impl LappsManager {
             *instance = Some(state);
         }
         Ok(instance)
+    }
+
+    pub fn guard(&self) -> LappsGuard<'_> {
+        LappsGuard {
+            guard: self.lapps.guard(),
+            lapps: &self.lapps,
+            settings: &self.settings,
+        }
+    }
+}
+
+pub struct LappsGuard<'a> {
+    guard: LocalGuard<'a>,
+    lapps: &'a HashMap<String, Lapp>,
+    settings: &'a LappsSettings,
+}
+
+impl LappsGuard<'_> {
+    pub fn lapp(&self, name: &str) -> Option<&Lapp> {
+        self.lapps.get(name, &self.guard)
+    }
+
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.lapps.keys(&self.guard).map(String::as_str)
+    }
+
+    /// Reads the lapp `name` from the disk and puts it into the registry, instead of the one that is
+    /// there: its backend is stopped, waiting for a call in progress, and its compiled component is
+    /// dropped with it, so the next request starts the new backend.
+    pub fn register(&self, name: &str) -> LappResult<&Lapp> {
+        let lapp_dir = self.settings.back_root.join(name);
+        let lapp = Lapp::read(self.settings, name, &lapp_dir)?;
+        if let Some(old) = self.lapps.insert(name.into(), lapp, &self.guard) {
+            old.lock_instance().take();
+        }
+        self.lapp(name).ok_or_else(|| LappError::NotFound(name.into()))
+    }
+
+    /// Takes the lapp `name` out of the registry, stopping its backend.
+    pub fn unregister(&self, name: &str) -> Option<&Lapp> {
+        let lapp = self.lapps.remove(name, &self.guard)?;
+        lapp.lock_instance().take();
+        Some(lapp)
+    }
+
+    /// Applies `query` to the user settings of its lapp, saves them and returns the applied part.
+    ///
+    /// Disabling the lapp or changing its permissions stops its running backend; the next one is
+    /// started as usual, on the first request.
+    pub fn update_lapp(&self, query: UpdateQuery) -> LappResult<(&Lapp, UpdateQuery)> {
+        let name = &query.lapp_name;
+        let lapp = self.lapp(name).ok_or_else(|| LappError::NotFound(name.clone()))?;
+
+        let updated = {
+            let mut user_settings = lapp.user_settings_write();
+
+            // Changed in a copy, so that a failed save leaves the registry as the file is.
+            let mut changed = user_settings.clone();
+            let updated = changed
+                .update(query, &lapp.manifest_settings, &lapp.user_config_path)
+                .map_err(|error| LappError::SaveUserSettings {
+                    path: lapp.user_config_path.clone(),
+                    error,
+                })?;
+            *user_settings = changed;
+            updated
+        };
+
+        let stops = updated.enabled == Some(false)
+            || updated.allow_permission.is_some()
+            || updated.deny_permission.is_some()
+            || updated.changes_hosts_of(LappSide::Back);
+
+        if stops && lapp.lock_instance().take().is_some() {
+            log::debug!("Stop lapp '{}'", lapp.manifest_settings.lapp_name);
+        }
+
+        Ok((lapp, updated))
+    }
+
+    /// Stops the backend of the lapp `name`, waiting for a call in progress; the next request starts
+    /// it anew. The user decisions are not changed, and an open window stays open.
+    pub fn stop_lapp(&self, name: &str) -> LappResult<&Lapp> {
+        let lapp = self.lapp(name).ok_or_else(|| LappError::NotFound(name.into()))?;
+
+        if lapp.lock_instance().take().is_some() {
+            log::debug!("Stop lapp '{name}'");
+        }
+
+        Ok(lapp)
+    }
+
+    /// Whether a window may be opened for the lapp `name`.
+    pub fn check_open(&self, name: &str) -> LappResult<&Lapp> {
+        let lapp = self.lapp(name).ok_or_else(|| LappError::NotFound(name.into()))?;
+
+        if lapp.user_settings_read().enabled() {
+            Ok(lapp)
+        } else {
+            Err(LappError::NotEnabled(name.into()))
+        }
     }
 }

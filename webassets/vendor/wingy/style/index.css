@@ -8,6 +8,7 @@
 @import url("components/checkbox_group.css");
 @import url("components/copy_button.css");
 @import url("components/dropdown.css");
+@import url("components/file_input.css");
 @import url("components/head.css");
 @import url("components/input.css");
 @import url("components/radio.css");
@@ -33,6 +34,7 @@
 @import url("helpers/popup.css");
 
 @import url("utils/icon.css");
+@import url("utils/no_transition.css");
 @import url("utils/scroll_lock.css");
 
 html {

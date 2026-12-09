@@ -6,6 +6,9 @@
 //! lapp is told by its local name.
 
 use serde::{Deserialize, Serialize};
+use strum::IntoStaticStr;
+
+use crate::lapp::LappSettings;
 
 /// Whether `id` is an application id: reverse domain notation, `org.laplace.todo` — at least two
 /// labels of `a-z`, `0-9` and `-`, not at the ends of a label, at most 255 characters.
@@ -79,8 +82,9 @@ impl<'a> InstalledLapp<'a> {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, IntoStaticStr)]
 #[serde(rename_all = "snake_case")]
+#[strum(serialize_all = "snake_case")]
 pub enum InstallWarning {
     /// Both are unsigned: anyone can replace an unsigned lapp.
     Unsigned,
@@ -114,6 +118,33 @@ pub struct InstallOptions {
     pub new_lapp_warnings: Vec<InstallWarning>,
     /// Whether the name the archive proposes is free for a new lapp.
     pub is_proposed_name_free: bool,
+}
+
+/// What an archive is and what can be done with it, for the user to decide.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LarInspection {
+    pub id: Option<String>,
+    pub version: String,
+    pub title: String,
+    /// The name the manifest gives its publisher: it proves nothing.
+    pub publisher_name: Option<String>,
+    /// The fingerprint of the key the signature is verified with; none if the archive is unsigned.
+    pub publisher_fingerprint: Option<String>,
+    pub required: LappSettings,
+    pub options: InstallOptions,
+    /// A free name for a new lapp, by the name the archive proposes; empty if it proposes none.
+    pub new_name: String,
+    /// The digest of the archive.
+    pub digest: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InstallAction {
+    /// Update the lapp of this name.
+    Update(String),
+    /// Install a new lapp under this name.
+    New(String),
 }
 
 pub fn install_options(archive: &ArchiveIdentity, installed: &[InstalledLapp]) -> InstallOptions {

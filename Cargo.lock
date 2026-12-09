@@ -1472,7 +1472,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1909,7 +1909,7 @@ dependencies = [
  "gobject-sys",
  "libc",
  "system-deps 9.0.1",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2317,7 +2317,7 @@ dependencies = [
 [[package]]
 name = "iconic"
 version = "0.2.0"
-source = "git+https://github.com/XX/iconic#3db7d740b2794171b1acaae0ba4f3bd035255656"
+source = "git+https://github.com/XX/iconic#97d485442cea36546f937867c1603c2da95fa24e"
 dependencies = [
  "hypertext",
 ]
@@ -2799,6 +2799,7 @@ dependencies = [
  "anyhow",
  "bytes",
  "clap",
+ "ed25519-dalek",
  "flexi_logger",
  "http",
  "http-body-util",
@@ -2807,6 +2808,7 @@ dependencies = [
  "laplace-lar",
  "laplace-settings",
  "log",
+ "papaya",
  "percent-encoding",
  "rusqlite",
  "serde",
@@ -2848,6 +2850,7 @@ dependencies = [
  "const_format",
  "hypertext",
  "iconic",
+ "js-sys",
  "laplace-front-api",
  "laplace-settings",
  "log",
@@ -3531,6 +3534,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "papaya"
+version = "0.2.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "da2442474a9404698c42509b8967f437249dbc7b50493e83020333d3943ec0ae"
+dependencies = [
+ "equivalent",
+ "seize",
+]
+
+[[package]]
 name = "parking"
 version = "2.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4123,7 +4136,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4247,6 +4260,16 @@ name = "scopeguard"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
+
+[[package]]
+name = "seize"
+version = "0.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5b55fb86dfd3a2f5f76ea78310a88f96c4ea21a3031f8d212443d56123fd0521"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
+]
 
 [[package]]
 name = "selectors"
@@ -5015,10 +5038,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "once_cell",
  "rustix",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -6310,7 +6333,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -6605,7 +6628,7 @@ checksum = "589f6da84c646204747d1270a2a5661ea66ed1cced2631d546fdfb155959f9ec"
 [[package]]
 name = "wingy-hypertext"
 version = "0.1.0"
-source = "git+https://github.com/XX/wingy-hypertext?branch=dev#f137b86bf4b5f34debb6e0bbcb3e3102d171551d"
+source = "git+https://github.com/XX/wingy-hypertext?branch=dev#94d4a3f90c98f23070a07c9c235b08fbbaee82e8"
 dependencies = [
  "derive_more",
  "hypertext",
@@ -6617,7 +6640,7 @@ dependencies = [
 [[package]]
 name = "wingy-hypertext-macros"
 version = "0.1.0"
-source = "git+https://github.com/XX/wingy-hypertext?branch=dev#f137b86bf4b5f34debb6e0bbcb3e3102d171551d"
+source = "git+https://github.com/XX/wingy-hypertext?branch=dev#94d4a3f90c98f23070a07c9c235b08fbbaee82e8"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -6627,7 +6650,7 @@ dependencies = [
 [[package]]
 name = "wingy-hypertext-web"
 version = "0.1.0"
-source = "git+https://github.com/XX/wingy-hypertext?branch=dev#f137b86bf4b5f34debb6e0bbcb3e3102d171551d"
+source = "git+https://github.com/XX/wingy-hypertext?branch=dev#94d4a3f90c98f23070a07c9c235b08fbbaee82e8"
 dependencies = [
  "const_format",
  "futures",

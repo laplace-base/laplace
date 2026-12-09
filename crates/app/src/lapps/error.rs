@@ -38,6 +38,16 @@ pub enum LappError {
     #[error("Lapp '{name}' failed to initialize: {message}")]
     Init { name: String, message: String },
 
+    #[error("The lapp is not installed: {0}")]
+    Install(String),
+
+    // Boxed: the archive error is large, and this one is returned by every request.
+    #[error("The lapp archive is not accepted: {0}")]
+    Lar(Box<laplace_lar::LarError>),
+
+    #[error("Lapp installation file operation error: {0}")]
+    InstallIo(#[from] std::io::Error),
+
     #[error("Lapp '{0}' takes no messages of its frontend")]
     NoMessageHandler(String),
 
@@ -78,3 +88,9 @@ impl From<LappError> for String {
 }
 
 pub type LappResult<T> = Result<T, LappError>;
+
+impl From<laplace_lar::LarError> for LappError {
+    fn from(err: laplace_lar::LarError) -> Self {
+        Self::Lar(Box::new(err))
+    }
+}

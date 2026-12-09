@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use laplace_settings::LaplaceSettings;
 use laplace_settings::lapp::{EffectiveHosts, MAIN_NAME};
@@ -6,6 +6,7 @@ use tauri::Manager as _;
 
 use crate::assets::{FsStoredAssets, NoAssets};
 use crate::lang::Lang;
+use crate::lapps::manager::LappsGuard;
 pub use crate::lapps::{Lapp, LappError, LappResult, LappState, LappsManager};
 
 #[cfg(target_os = "android")]
@@ -24,17 +25,73 @@ pub mod wasi;
 pub struct State {
     pub lang: Lang,
     pub lapps: LappsManager,
+    /// The frontend assets the lapp schemes serve.
+    pub assets: Arc<FsStoredAssets>,
+    /// The archive the launcher has inspected last, kept until it is installed: so what is
+    /// installed is what the user has seen.
+    pub pending_lar: Mutex<Option<PendingLar>>,
+}
+
+pub struct PendingLar {
+    pub file_name: String,
+    pub content: Vec<u8>,
+}
+
+impl State {
+    pub fn lapps(&self) -> LappsGuard<'_> {
+        self.lapps.guard()
+    }
+}
+
+/// Answers a request of the scheme of the lapp `lapp_name` off the main thread.
+fn respond_asset<R: tauri::Runtime>(
+    lapp_name: &str,
+    assets: &Arc<FsStoredAssets>,
+    ctx: tauri::UriSchemeContext<'_, R>,
+    request: tauri::http::Request<Vec<u8>>,
+    responder: tauri::UriSchemeResponder,
+) {
+    let (lapp_name, assets) = (lapp_name.to_owned(), assets.clone());
+    let webview_label = ctx.webview_label().to_owned();
+    let app = ctx.app_handle().clone();
+
+    tauri::async_runtime::spawn_blocking(move || {
+        // The launcher is not in the registry and needs nothing external.
+        let csp = app.state::<State>().lapps().lapp(&lapp_name).map_or_else(
+            || csp::policy(&lapp_name, &Default::default(), &EffectiveHosts::default()),
+            |lapp| lapp.csp(&lapp_name),
+        );
+        responder.respond(assets.respond(&lapp_name, &webview_label, &request, &csp))
+    });
+}
+
+/// Registers the scheme of the lapp `lapp_name`, installed while the platform runs: a plugin is the
+/// way to add a scheme after the application is built. The windows opened after it get the scheme.
+pub fn register_lapp_scheme(app: &tauri::AppHandle, lapp_name: &str) -> tauri::Result<()> {
+    let assets = app.state::<State>().assets.clone();
+    let scheme = assets::lapp_scheme(lapp_name);
+    let lapp_name = lapp_name.to_owned();
+    // A plugin name is static; the plugins of the lapps installed in a run are few.
+    let plugin_name: &'static str = Box::leak(format!("scheme-{scheme}").into_boxed_str());
+
+    app.plugin(
+        tauri::plugin::Builder::<tauri::Wry>::new(plugin_name)
+            .register_asynchronous_uri_scheme_protocol(scheme, move |ctx, request, responder| {
+                respond_asset(&lapp_name, &assets, ctx, request, responder)
+            })
+            .build(),
+    )
 }
 
 pub fn run_desktop(settings: LaplaceSettings) {
     log::info!("Run");
-    let lapps = LappsManager::load(&settings.lapps);
+    // What a failed installation of a lapp has left is finished or undone first.
+    lapps::install::recover(&[&settings.lapps.back_root, &settings.platform.frontend_assets_root]);
 
-    start(
-        Lang::new(settings.platform.lang, Some(settings.lapps.user_config_path(MAIN_NAME))),
-        lapps,
-        FsStoredAssets::new(settings.platform.frontend_assets_root),
-    )
+    let lang = Lang::new(settings.platform.lang, Some(settings.lapps.user_config_path(MAIN_NAME)));
+    let lapps = LappsManager::load(settings.lapps);
+
+    start(lang, lapps, FsStoredAssets::new(settings.platform.frontend_assets_root))
 }
 
 /// Mobile entry point called by the generated Android project.
@@ -68,6 +125,8 @@ pub fn run_mobile() {
         log::warn!("{warning}");
     }
 
+    // What a failed installation of a lapp has left is finished or undone first.
+    lapps::install::recover(&[&settings.lapps.back_root, &settings.platform.frontend_assets_root]);
     let lapps = LappsManager::load(&settings.lapps);
 
     start(
@@ -89,31 +148,26 @@ fn start(lang: Lang, lapps: LappsManager, assets: FsStoredAssets) {
     let assets = Arc::new(assets);
     let mut builder = tauri::Builder::default();
 
-    for lapp_name in lapps.names().chain([MAIN_NAME]) {
-        let lapp_name = lapp_name.to_owned();
-        let assets = assets.clone();
+    {
+        let lapps_guard = lapps.guard();
+        for lapp_name in lapps_guard.names().chain([MAIN_NAME]) {
+            let lapp_name = lapp_name.to_owned();
+            let assets = assets.clone();
 
-        builder = builder.register_asynchronous_uri_scheme_protocol(
-            assets::lapp_scheme(&lapp_name),
-            move |ctx, request, responder| {
-                let (lapp_name, assets) = (lapp_name.clone(), assets.clone());
-                let webview_label = ctx.webview_label().to_owned();
-                let app = ctx.app_handle().clone();
-
-                tauri::async_runtime::spawn_blocking(move || {
-                    // The launcher is not in the registry and needs nothing external.
-                    let csp = app.state::<State>().lapps.lapp(&lapp_name).map_or_else(
-                        || csp::policy(&lapp_name, &Default::default(), &EffectiveHosts::default()),
-                        |lapp| lapp.csp(&lapp_name),
-                    );
-                    responder.respond(assets.respond(&lapp_name, &webview_label, &request, &csp))
-                });
-            },
-        );
+            builder = builder.register_asynchronous_uri_scheme_protocol(
+                assets::lapp_scheme(&lapp_name),
+                move |ctx, request, responder| respond_asset(&lapp_name, &assets, ctx, request, responder),
+            );
+        }
     }
 
     builder
-        .manage(State { lang, lapps })
+        .manage(State {
+            lang,
+            lapps,
+            assets,
+            pending_lar: Default::default(),
+        })
         .invoke_handler(tauri::generate_handler![
             api::laplace::get_lang,
             api::laplace::set_lang,
@@ -121,6 +175,8 @@ fn start(lang: Lang, lapps: LappsManager, assets: FsStoredAssets) {
             api::laplace::update_lapp,
             api::laplace::open_lapp,
             api::laplace::stop_lapp,
+            api::laplace::inspect_lar,
+            api::laplace::install_lar,
             api::http::handle_http,
             api::http::request_lapp,
             api::channel::subscribe,

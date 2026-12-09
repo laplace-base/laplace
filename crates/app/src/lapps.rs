@@ -20,6 +20,7 @@ use crate::outgoing::HttpAccess;
 use crate::wasi::{InstanceContext, WasiStates};
 
 pub mod error;
+pub mod install;
 pub mod manager;
 
 /// The export every backend has (`wit/handler.wit`). The version is part of the export name, and

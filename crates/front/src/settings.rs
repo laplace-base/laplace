@@ -108,7 +108,7 @@ fn new_entry(side: LappSide, text: &str) -> Result<HttpHostEntry, String> {
 }
 
 /// How an entry reads: a network in words, a host as it is.
-fn label(target: &HostTarget) -> String {
+pub fn host_target_label(target: &HostTarget) -> String {
     match target {
         HostTarget::Host(host) => host.clone(),
         HostTarget::Network { network, ports } => {
@@ -117,6 +117,7 @@ fn label(target: &HostTarget) -> String {
                 Network::Loopback => t!("settings.this_device").into_owned(),
                 net => net.to_string(),
             };
+
             match ports {
                 Some(ports) => {
                     let ports = ports.iter().map(u16::to_string).collect::<Vec<_>>().join(", ");
@@ -237,11 +238,13 @@ fn hosts(lapp: &LappInfo, side: LappSide) -> impl Renderable + '_ {
     };
     let asks_all = matches!(requested, HttpHosts::All);
     let allowed_all = matches!(allowed, HttpHosts::All);
+
     // The entries of the manifest, and those the user has added.
     let mut entries: Vec<HttpHostEntry> = match requested {
         HttpHosts::List(entries) => entries.clone(),
         HttpHosts::All => Vec::new(),
     };
+
     if let HttpHosts::List(allowed) = allowed {
         for entry in allowed {
             if !entries.iter().any(|known| known.target.is_same(&entry.target)) {
@@ -249,6 +252,7 @@ fn hosts(lapp: &LappInfo, side: LappSide) -> impl Renderable + '_ {
             }
         }
     }
+
     let is_allowed = move |entry: &HttpHostEntry| match allowed {
         HttpHosts::All => true,
         HttpHosts::List(allowed) => allowed.iter().any(|allowed| allowed.target.is_same(&entry.target)),
@@ -257,14 +261,16 @@ fn hosts(lapp: &LappInfo, side: LappSide) -> impl Renderable + '_ {
         serde_json::json!({ "field": "host", "side": side_name, "entry": serde_json::to_string(entry).unwrap_or_default() })
             .to_string()
     };
+
     // Every entry with whether it is allowed and the values of its switch.
     let entries: Vec<_> = entries
         .into_iter()
         .map(|entry| {
             let vals = entry_vals(&entry);
-            (is_allowed(&entry), label(&entry.target), vals)
+            (is_allowed(&entry), host_target_label(&entry.target), vals)
         })
         .collect();
+
     let open = asks_all || user_hosts;
     let path = update_path(lapp);
     let target = row_selector(&lapp.name);

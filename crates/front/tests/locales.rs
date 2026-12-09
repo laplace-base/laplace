@@ -133,3 +133,22 @@ fn every_permission_has_a_label() {
         assert!(keys.contains_key(key), "{key}");
     }
 }
+
+/// The texts of the installation warnings are looked up by their names.
+#[test]
+fn every_install_warning_has_a_text() {
+    use laplace_settings::lapp::install::InstallWarning as W;
+
+    let keys = english();
+    for warning in [
+        W::Unsigned,
+        W::UnknownPublisher,
+        W::Downgrade,
+        W::SameVersion,
+        W::VersionsNotComparable,
+        W::PublisherConflict,
+    ] {
+        let name: &'static str = warning.into();
+        assert!(keys.contains_key(&format!("add.warning.{name}")), "{name}");
+    }
+}

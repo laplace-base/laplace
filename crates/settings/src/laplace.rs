@@ -87,7 +87,7 @@ const fn default_keep_log_for_days() -> usize {
     7
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(default)]
 pub struct LappsSettings {
     /// Root of the lapp directories with the manifests and, optionally, the backends.

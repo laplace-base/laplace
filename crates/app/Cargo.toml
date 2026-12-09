@@ -28,6 +28,7 @@ laplace-common-api = { workspace = true }
 laplace-lar = { workspace = true }
 laplace-settings = { workspace = true, features = ["io"] }
 log = { workspace = true }
+papaya = { workspace = true }
 percent-encoding = { workspace = true }
 rusqlite = { workspace = true }
 serde = { workspace = true }
@@ -43,3 +44,6 @@ wasmtime-wasi-http = { workspace = true }
 [target.'cfg(target_os = "android")'.dependencies]
 android_logger = { workspace = true }
 jni = { workspace = true }
+
+[dev-dependencies]
+ed25519-dalek = { workspace = true }

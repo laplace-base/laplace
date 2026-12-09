@@ -16,4 +16,9 @@ extern "C" {
     /// comes back as `Err` instead of an exception thrown into the wasm.
     #[wasm_bindgen(js_namespace = ["window", "__TAURI__", "core"], js_name = invoke, catch)]
     pub async fn try_invoke(cmd: &str, args: JsValue) -> Result<JsValue, JsValue>;
+
+    /// [`try_invoke`] with the options of the call: `args` may be a `Uint8Array`, the raw body of
+    /// the command, and `options.headers` its headers.
+    #[wasm_bindgen(js_namespace = ["window", "__TAURI__", "core"], js_name = invoke, catch)]
+    pub async fn try_invoke_with_options(cmd: &str, args: JsValue, options: JsValue) -> Result<JsValue, JsValue>;
 }

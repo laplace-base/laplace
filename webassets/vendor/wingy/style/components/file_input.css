@@ -1,0 +1,211 @@
+/* `wa-file-input` is a Pro component without public sources, so these styles
+ * are written from its documented look rather than ported: a dashed dropzone
+ * holding the native control, and the list of the selected files below it.
+ * Everything is sized in `em`, so the component follows its `size-*` class. */
+.file-input {
+  display: flex;
+  flex-direction: column;
+}
+
+.file-input > .label {
+  display: inline-flex;
+  color: var(--wa-form-control-label-color);
+  font-weight: var(--wa-form-control-label-font-weight);
+  line-height: var(--wa-form-control-label-line-height);
+  margin-block-end: 0.5em;
+}
+
+.file-input.required > .label::after {
+  content: var(--wa-form-control-required-content, '*');
+  margin-inline-start: var(--wa-form-control-required-content-offset, 0.125em);
+  color: var(--wa-form-control-required-content-color, var(--wa-color-danger-on-quiet));
+}
+
+.file-input > .hint {
+  display: block;
+  color: var(--wa-form-control-hint-color);
+  font-weight: var(--wa-form-control-hint-font-weight);
+  line-height: var(--wa-form-control-hint-line-height);
+  margin-block-start: 0.5em;
+  font-size: var(--wa-font-size-smaller);
+}
+
+/* The dropzone is a `<label>` around the native control, so a click anywhere
+ * in it opens the file dialog without any script. */
+.file-input-dropzone {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5em;
+  position: relative;
+  margin: 0;
+  padding: 2em 1.5em;
+  cursor: pointer;
+  text-align: center;
+  color: var(--wa-color-text-quiet);
+  font-weight: var(--wa-form-control-value-font-weight);
+  line-height: var(--wa-form-control-value-line-height);
+  background-color: var(--wa-form-control-background-color);
+  border: var(--wa-form-control-border-width) dashed var(--wa-form-control-border-color);
+  /* A dropzone is a panel rather than a field, so it is rounded like one */
+  border-radius: var(--wa-panel-border-radius);
+  /* The base outline must stay transparent (not absent): the focus ring color
+   * is transitioned, and with no base outline it would animate from
+   * currentColor, flashing a dark ring at the focus moment. */
+  outline: var(--wa-focus-ring-style) var(--wa-focus-ring-width) transparent;
+  outline-offset: var(--wa-focus-ring-offset);
+  transition:
+    background-color var(--wa-transition-normal),
+    border-color var(--wa-transition-normal),
+    color var(--wa-transition-normal),
+    outline-color var(--wa-transition-fast);
+  transition-timing-function: var(--wa-transition-easing);
+}
+
+/* The native control stays in the layout — hidden, not removed — so it takes
+ * the focus and anchors the validation message of the browser to the bottom
+ * of the dropzone. */
+.file-input-dropzone > .control {
+  position: absolute;
+  inset-block-end: 0;
+  inset-inline-start: 50%;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  padding: 0;
+  border: none;
+  opacity: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.file-input-dropzone:has(> .control:focus-visible) {
+  outline-color: var(--wa-color-focus);
+}
+
+@media (hover: hover) {
+  .file-input-dropzone:not(:has(> .control:disabled)):hover {
+    border-color: var(--wa-color-brand-border-loud);
+    color: var(--wa-color-brand-on-quiet);
+  }
+}
+
+.file-input.dragging .file-input-dropzone {
+  border-color: var(--wa-color-brand-border-loud);
+  background-color: var(--wa-color-brand-fill-quiet);
+  color: var(--wa-color-brand-on-quiet);
+}
+
+.file-input-dropzone:has(> .control:disabled) {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.file-input-dropzone-icon {
+  font-size: 2em;
+}
+
+/* The selected files */
+.file-input-list {
+  display: flex;
+  flex-direction: column;
+  margin-block-start: var(--wa-space-m)
+}
+
+.file-input-list:empty {
+  display: none;
+}
+
+.file-input-file {
+  display: flex;
+  align-items: center;
+  gap: 0.75em;
+  padding: var(--wa-space-m);
+  color: var(--wa-form-control-value-color);
+  background-color: var(--wa-color-surface-default);
+  border: var(--wa-form-control-border-width) solid var(--wa-color-surface-border);
+  border-radius: var(--wa-panel-border-radius);
+}
+
+.file-input-file-thumbnail {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 3em;
+  height: 3em;
+  overflow: hidden;
+  color: var(--wa-color-text-quiet);
+  background-color: var(--wa-color-neutral-fill-quiet);
+  border-radius: var(--wa-border-radius-s);
+}
+
+.file-input-file-icon {
+  font-size: 1.25em;
+}
+
+.file-input-file-image {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.file-input-file-details {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.file-input-file-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.file-input-file-size {
+  color: var(--wa-color-text-quiet);
+  font-size: var(--wa-font-size-smaller);
+}
+
+.file-input-file-remove {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  /* The native button styles give every button the full form control height;
+   * size this one to its icon instead. */
+  width: 2em;
+  height: 2em;
+  min-height: 0;
+  padding: 0;
+  font-size: inherit;
+  line-height: 1;
+  color: var(--wa-color-text-quiet);
+  background: none;
+  border: none;
+  border-radius: var(--wa-border-radius-s);
+  cursor: pointer;
+  transition:
+    background-color var(--wa-transition-fast),
+    color var(--wa-transition-fast);
+}
+
+@media (hover: hover) {
+  .file-input-file-remove:hover {
+    color: var(--wa-color-text-normal);
+    background-color: var(--wa-color-neutral-fill-quiet);
+  }
+}
+
+.file-input-file-remove:focus-visible {
+  outline: var(--wa-focus-ring);
+  outline-offset: var(--wa-focus-ring-offset);
+}
+
+.file-input.disabled .file-input-file-remove {
+  cursor: not-allowed;
+  opacity: 0.5;
+}

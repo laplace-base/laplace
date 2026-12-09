@@ -201,11 +201,25 @@ run_task = { name = ["front", "back"] }
 env = { APP_NAME = "todomvc" }
 run_task = { name = ["static-front"] }
 
+[tasks.examples]
+dependencies = ["echo", "todo", "notes", "todomvc"]
+
+[tasks.lapps]
+description = "Build everything that is deployed: vendored web assets, the Laplace frontend and the examples"
+dependencies = ["laplace-front", "examples"]
+
+[tasks.all]
+dependencies = ["laplace", "examples"]
+
+## ---------
+## MARK: Lar
+## ---------
+
 [tasks.lar-pack]
 description = "Pack the deployed lapp into target/lar/<name>-<version>.lar, signed with the key of LAPLACE_LAR_KEY if it is set"
 command = "cargo"
 toolchain = "stable"
-args = ["run", "-q", "-p", "laplace-lar", "--features", "cli", "--bin", "lar", "--profile", "${PROFILE}", "--", "pack", "${@}"]
+args = ["run", "-p", "laplace-lar", "--features", "cli", "--bin", "lar", "--profile", "${PROFILE}", "--", "pack", "${@}"]
 dependencies = ["choose-profile"]
 
 [tasks.lar-keygen]
@@ -219,16 +233,6 @@ command = "cargo"
 toolchain = "stable"
 args = ["run", "-p", "laplace-lar", "--features", "cli", "--bin", "lar", "--profile", "${PROFILE}", "--", "verify", "${@}"]
 dependencies = ["choose-profile"]
-
-[tasks.examples]
-dependencies = ["echo", "todo", "notes", "todomvc"]
-
-[tasks.lapps]
-description = "Build everything that is deployed: vendored web assets, the Laplace frontend and the examples"
-dependencies = ["laplace-front", "examples"]
-
-[tasks.all]
-dependencies = ["laplace", "examples"]
 
 ## -------------
 ## MARK: Android

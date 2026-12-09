@@ -70,6 +70,11 @@ impl FsStoredAssets {
         Self { root: root.into() }
     }
 
+    /// `platform.frontend_assets_root`: the frontends of the lapps by their names.
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
     /// The response of the scheme of the lapp `lapp_name` to a request of the window `webview_label`.
     ///
     /// Only the window of the lapp itself gets anything: its own frontend at the root of its origin,
@@ -96,6 +101,8 @@ impl FsStoredAssets {
             Ok(content) => Response::builder()
                 .header(header::CONTENT_TYPE, MimeType::parse(&content, path))
                 .header(header::CONTENT_SECURITY_POLICY, csp)
+                // The files change with an update of the lapp: the webview asks for them anew.
+                .header(header::CACHE_CONTROL, "no-cache")
                 .body(content)
                 .expect("the response is valid"),
             Err(err) => {
@@ -234,6 +241,7 @@ mod tests {
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(response.body(), b"echo");
         assert_eq!(response.headers()[header::CONTENT_TYPE], "text/html");
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-cache");
         assert_eq!(
             response.headers()[header::CONTENT_SECURITY_POLICY],
             "default-src 'none'"

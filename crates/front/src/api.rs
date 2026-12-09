@@ -1,6 +1,7 @@
 use laplace_front_api::http::Error;
-use laplace_front_api::{invoke_without_args, try_invoke};
+use laplace_front_api::{invoke_without_args, try_invoke, try_invoke_with_options};
 use laplace_settings::lapp::LappInfo;
+use laplace_settings::lapp::install::{InstallAction, LarInspection};
 use laplace_settings::lapp::update::UpdateQuery;
 use serde::Serialize;
 use wasm_bindgen::JsValue;
@@ -18,6 +19,33 @@ struct LangArgs<'a> {
 pub async fn set_lang(lang: &str) -> Result<(), Error> {
     try_invoke("set_lang", serde_wasm_bindgen::to_value(&LangArgs { lang })?).await?;
     Ok(())
+}
+
+/// Hands the archive `content` of the file `file_name` to the host as the raw body of the command;
+/// what the archive is and what can be done with it.
+pub async fn inspect_lar(file_name: &str, content: &[u8]) -> Result<LarInspection, Error> {
+    let headers = js_sys::Object::new();
+    let name = js_sys::encode_uri_component(file_name);
+    js_sys::Reflect::set(&headers, &"x-file-name".into(), &name.into())?;
+    let options = js_sys::Object::new();
+    js_sys::Reflect::set(&options, &"headers".into(), &headers)?;
+
+    let body = js_sys::Uint8Array::from(content);
+    let inspection = try_invoke_with_options("inspect_lar", body.into(), options.into()).await?;
+
+    Ok(serde_wasm_bindgen::from_value(inspection)?)
+}
+
+#[derive(Serialize)]
+struct InstallArgs<'a> {
+    digest: &'a str,
+    action: &'a InstallAction,
+}
+
+/// Installs the archive inspected last, if it is the one with `digest`; the lapp as it is after.
+pub async fn install_lar(digest: &str, action: &InstallAction) -> Result<LappInfo, Error> {
+    let args = serde_wasm_bindgen::to_value(&InstallArgs { digest, action })?;
+    Ok(serde_wasm_bindgen::from_value(try_invoke("install_lar", args).await?)?)
 }
 
 #[derive(Serialize)]

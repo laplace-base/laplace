@@ -109,7 +109,21 @@ pub fn prepare_data_dir() -> anyhow::Result<DataDir> {
     // whatever they have changed stays changed, until the package itself is installed anew.
     if package_changed {
         let overwrite = settings.platform.mobile.overwrite_existing_assets;
-        unpack_asset_dir(&mut env, &assets, DATA_ASSET_DIR, &path, overwrite, &mut unpacked)?;
+        // The lapps installed from archives are the user's: only an archive updates them.
+        let skip = crate::lapps::install::installed_lapp_dirs(
+            &path.join(&settings.lapps.config_root),
+            &path.join(&settings.lapps.back_root),
+            &path.join(&settings.platform.frontend_assets_root),
+        );
+        unpack_asset_dir(
+            &mut env,
+            &assets,
+            DATA_ASSET_DIR,
+            &path,
+            overwrite,
+            &skip,
+            &mut unpacked,
+        )?;
         write_stamp(&path, stamp)?;
     }
 
@@ -324,6 +338,7 @@ fn unpack_settings(
 ///
 /// Called on the first start of a newly installed or updated package alone. A file that is not
 /// there yet is written; an existing one is replaced only when `overwrite` is set. The settings
+/// The directories of `skip` are left as they are, with everything in them. The settings
 /// file is never replaced at all — [`unpack_settings`] has already put it there and from then on
 /// it belongs to the user.
 fn unpack_asset_dir(
@@ -332,8 +347,13 @@ fn unpack_asset_dir(
     asset_dir: &str,
     target_dir: &Path,
     overwrite: bool,
+    skip: &[PathBuf],
     unpacked: &mut Unpacked,
 ) -> anyhow::Result<()> {
+    if skip.iter().any(|dir| dir == target_dir) {
+        return Ok(());
+    }
+
     fs::create_dir_all(target_dir).with_context(|| format!("Failed to create directory '{}'", target_dir.display()))?;
 
     for entry in list_assets(env, assets, asset_dir)? {
@@ -343,7 +363,7 @@ fn unpack_asset_dir(
         // `AssetManager` has no way to tell a file from a directory: `list` returns no entries for
         // anything that is not a directory, and directories without files are not packed at all.
         if !list_assets(env, assets, &asset_path)?.is_empty() {
-            unpack_asset_dir(env, assets, &asset_path, &target_path, overwrite, unpacked)?;
+            unpack_asset_dir(env, assets, &asset_path, &target_path, overwrite, skip, unpacked)?;
             continue;
         }
 

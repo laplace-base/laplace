@@ -26,12 +26,16 @@ pub type LappSettingsResult<T> = Result<T, LappSettingsError>;
 impl LappManifestSettings {
     /// Reads the manifest of the lapp `lapp_name`; the host never writes it.
     pub fn load(lapp_name: impl Into<String>, path: impl AsRef<Path>) -> LappSettingsResult<Self> {
-        let mut settings: Self = toml::from_str(&fs::read_to_string(path)?)?;
+        Self::parse(lapp_name, &fs::read_to_string(path)?)
+    }
+
+    /// The manifest of the lapp `lapp_name` from its text, checked: of a file or of an archive.
+    pub fn parse(lapp_name: impl Into<String>, content: &str) -> LappSettingsResult<Self> {
+        let mut settings: Self = toml::from_str(content)?;
         settings
             .required
             .validate_required()
             .map_err(LappSettingsError::Invalid)?;
-
         if let Some(id) = &settings.application.id
             && !lapp::install::is_valid_id(id)
         {

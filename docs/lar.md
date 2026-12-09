@@ -60,3 +60,5 @@ cargo make lar-verify target/lar/todo-0.1.0.lar
 
 Что архив может сделать с установленными лаппами — обновить один из них или встать новым, — решают
 правила идентичности (`docs/domain.md`, `laplace_settings::lapp::install`).
+
+Установка архива из лаунчера — `docs/architecture.md`, «Установка и обновление лаппа».

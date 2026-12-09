@@ -76,7 +76,9 @@ impl Fixture {
     fn state(&self) -> State {
         State {
             lang: laplace_app_lib::lang::Lang::new("en".into(), None),
-            lapps: LappsManager::load(self.settings()),
+            lapps: LappsManager::load(self.settings().clone()),
+            assets: std::sync::Arc::new(laplace_app_lib::assets::FsStoredAssets::new(self.root.join("front"))),
+            pending_lar: Default::default(),
         }
     }
 }
@@ -120,9 +122,13 @@ fn lapp_without_user_settings_has_the_initial_ones() {
     let fixture = Fixture::new("initial").lapp("fresh", MANIFEST, true, None);
     let state = fixture.state();
 
-    let user = state.lapps.lapp("fresh").unwrap().user_settings_read();
-    assert!(user.enabled());
-    assert!(!user.autoload());
+    {
+        let lapps = state.lapps();
+        let lapp = lapps.lapp("fresh").unwrap();
+        let user = lapp.user_settings_read();
+        assert!(user.enabled());
+        assert!(!user.autoload());
+    }
     assert!(!state.lapps.is_running("fresh"));
     assert!(get(&state, "fresh").is_ok());
     assert!(!fixture.settings().user_config_path("fresh").exists());
@@ -173,7 +179,7 @@ fn launcher_is_not_a_registered_lapp() {
     let fixture = Fixture::new("launcher").lapp(MAIN_NAME, MANIFEST, true, None);
     let state = fixture.state();
 
-    assert!(state.lapps.lapp(MAIN_NAME).is_none());
+    assert!(state.lapps().lapp(MAIN_NAME).is_none());
     assert!(matches!(
         get(&state, MAIN_NAME),
         Err(HttpError::Lapp(LappError::NotFound(name))) if name == MAIN_NAME
@@ -210,8 +216,8 @@ fn lapp_with_unreadable_settings_is_skipped() {
         .lapp("good", MANIFEST, true, None);
     let state = fixture.state();
 
-    assert!(state.lapps.lapp("bad-manifest").is_none());
-    assert!(state.lapps.lapp("bad-user-config").is_none());
+    assert!(state.lapps().lapp("bad-manifest").is_none());
+    assert!(state.lapps().lapp("bad-user-config").is_none());
     assert!(get(&state, "good").is_ok());
 }
 
@@ -249,7 +255,7 @@ fn disabling_stops_the_lapp() {
     assert!(state.lapps.is_running("echo"));
 
     let query = UpdateQuery::new("echo").enabled(false);
-    assert_eq!(state.lapps.update_lapp(query.clone()).unwrap().1, query);
+    assert_eq!(state.lapps().update_lapp(query.clone()).unwrap().1, query);
 
     assert!(!state.lapps.is_running("echo"));
     assert_eq!(fs::read_to_string(&manifest_path).unwrap(), MANIFEST);
@@ -269,7 +275,7 @@ fn revoking_invoke_back_stops_the_lapp() {
     assert!(get(&state, "echo").is_ok());
 
     let query = UpdateQuery::new("echo").deny_permission(FrontPermission::InvokeBack);
-    assert_eq!(state.lapps.update_lapp(query.clone()).unwrap().1, query);
+    assert_eq!(state.lapps().update_lapp(query.clone()).unwrap().1, query);
 
     assert!(!state.lapps.is_running("echo"));
     assert!(matches!(
@@ -286,7 +292,7 @@ fn update_without_changes_keeps_everything() {
     assert!(get(&state, "echo").is_ok());
 
     let (_info, updated) = state
-        .lapps
+        .lapps()
         .update_lapp(
             UpdateQuery::new("echo")
                 .enabled(true)
@@ -298,7 +304,7 @@ fn update_without_changes_keeps_everything() {
     assert!(!fixture.settings().user_config_path("echo").exists());
 
     assert!(matches!(
-        state.lapps.update_lapp(UpdateQuery::new("missing").enabled(false)),
+        state.lapps().update_lapp(UpdateQuery::new("missing").enabled(false)),
         Err(LappError::NotFound(_))
     ));
 }
@@ -316,7 +322,7 @@ fn window_title_falls_back_to_the_manifest_and_the_name() {
         .lapp("untitled", "[application]\n", true, None);
     let state = fixture.state();
 
-    let title = |name| state.lapps.check_open(name).unwrap().title(name);
+    let title = |name| state.lapps().check_open(name).unwrap().title(name);
     assert_eq!(title("renamed"), "Mine");
     assert_eq!(title("untitled-user"), "Test");
     assert_eq!(title("untitled"), "untitled");
@@ -327,7 +333,7 @@ fn vendor_is_not_a_registered_lapp() {
     let fixture = Fixture::new("vendor").lapp(VENDOR_NAME, MANIFEST, true, None);
     let state = fixture.state();
 
-    assert!(state.lapps.lapp(VENDOR_NAME).is_none());
+    assert!(state.lapps().lapp(VENDOR_NAME).is_none());
 }
 
 #[test]
@@ -341,7 +347,7 @@ fn restarted_backend_is_not_compiled_again() {
     fs::remove_file(fixture.settings().back_root.join("echo/back.wasm")).unwrap();
     for enabled in [false, true] {
         state
-            .lapps
+            .lapps()
             .update_lapp(UpdateQuery::new("echo").enabled(enabled))
             .unwrap();
     }
@@ -1050,13 +1056,13 @@ fn stop_lapp_stops_the_backend_and_keeps_the_decisions() {
     let state = fixture.state();
 
     assert!(get(&state, "echo").is_ok());
-    let before = state.lapps.lapp("echo").unwrap().user_settings_read().clone();
+    let before = state.lapps().lapp("echo").unwrap().user_settings_read().clone();
 
-    let info = state.lapps.stop_lapp("echo").unwrap().info("echo");
+    let info = state.lapps().stop_lapp("echo").unwrap().info("echo");
     assert!(!info.is_running && info.has_backend);
     assert!(!state.lapps.is_running("echo"));
     assert_eq!(
-        format!("{:?}", state.lapps.lapp("echo").unwrap().user_settings_read()),
+        format!("{:?}", state.lapps().lapp("echo").unwrap().user_settings_read()),
         format!("{before:?}")
     );
     assert!(!fixture.settings().user_config_path("echo").exists());
@@ -1064,9 +1070,12 @@ fn stop_lapp_stops_the_backend_and_keeps_the_decisions() {
     // The next request starts it anew.
     assert!(get(&state, "echo").is_ok());
 
-    let front_only = state.lapps.stop_lapp("front-only").unwrap().info("front-only");
+    let front_only = state.lapps().stop_lapp("front-only").unwrap().info("front-only");
     assert!(!front_only.has_backend && !front_only.is_running);
-    assert!(matches!(state.lapps.stop_lapp("missing"), Err(LappError::NotFound(_))));
+    assert!(matches!(
+        state.lapps().stop_lapp("missing"),
+        Err(LappError::NotFound(_))
+    ));
 }
 
 #[test]
@@ -1078,7 +1087,7 @@ fn back_hosts_change_stops_the_backend() {
     assert!(get(&state, "echo").is_ok());
 
     let query = UpdateQuery::new("echo").allow_http_host(LappSide::Back, Some("api.org".into()));
-    assert!(state.lapps.update_lapp(query).unwrap().1.is_applied());
+    assert!(state.lapps().update_lapp(query).unwrap().1.is_applied());
     assert!(!state.lapps.is_running("echo"));
 
     let config = fs::read_to_string(fixture.settings().user_config_path("echo")).unwrap();
@@ -1237,5 +1246,273 @@ fn lapp_request_goes_to_the_target_the_user_has_bound() {
             assert!(reason.contains("bound to 'echo'"), "{reason}");
         },
         other => panic!("not denied: {other:?}"),
+    }
+}
+
+mod install {
+    use laplace_app_lib::lapps::install::{InstallAction, recover};
+    use laplace_lar::Lar;
+
+    use super::*;
+
+    const ECHO_MANIFEST: &str = "[application]\nid = \"org.test.echo\"\ntitle = \"Echo\"\nversion = \"0.1.0\"\n\n[required.permissions]\nfront = [\"invoke_back\"]\n";
+
+    /// An archive of the lapp of `manifest` with the echo backend and a page, signed with `key`.
+    fn lar(
+        fixture: &Fixture,
+        file: &str,
+        manifest: &str,
+        page: &str,
+        key: Option<&ed25519_dalek::SigningKey>,
+    ) -> PathBuf {
+        let source = fixture.root.join(format!("source-{file}"));
+        fs::create_dir_all(source.join("back")).unwrap();
+        fs::create_dir_all(source.join("front")).unwrap();
+        fs::write(source.join("back/manifest.toml"), manifest).unwrap();
+        let built = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../lapps/back/echo/back.wasm");
+        fs::copy(built, source.join("back/back.wasm")).unwrap();
+        fs::write(source.join("front/index.html"), page).unwrap();
+
+        let mut lar = Lar::from_dirs(&source.join("back"), Some(&source.join("front")), &mut |_| ()).unwrap();
+        if let Some(key) = key {
+            lar.sign(key);
+        }
+        let path = fixture.root.join(file);
+        lar.write(fs::File::create(&path).unwrap()).unwrap();
+        path
+    }
+
+    fn front_root(fixture: &Fixture) -> PathBuf {
+        fixture.root.join("front")
+    }
+
+    fn install(fixture: &Fixture, state: &State, path: &PathBuf, action: InstallAction) -> Result<(), LappError> {
+        let file_name = path.file_name().unwrap().to_str().unwrap();
+        let content = fs::read(path).unwrap();
+        let inspection = state.lapps.inspect_lar(&content, file_name)?;
+        state
+            .lapps
+            .install_lar(&content, file_name, &inspection.digest, &action, &front_root(fixture))
+            .map(drop)
+    }
+
+    #[test]
+    fn new_lapp_is_installed_and_answers_without_a_restart() {
+        let fixture = Fixture::new("install-new");
+        fs::create_dir_all(&fixture.settings().back_root).unwrap();
+        let state = fixture.state();
+        let path = lar(&fixture, "echo-0.1.0.lar", ECHO_MANIFEST, "one", None);
+
+        let inspection = state
+            .lapps
+            .inspect_lar(&fs::read(&path).unwrap(), "echo-0.1.0.lar")
+            .unwrap();
+        assert_eq!(inspection.new_name, "echo");
+        assert_eq!(inspection.id.as_deref(), Some("org.test.echo"));
+        assert!(inspection.options.candidates.is_empty() && inspection.publisher_fingerprint.is_none());
+
+        install(&fixture, &state, &path, InstallAction::New("echo".into())).unwrap();
+        assert_eq!(get(&state, "echo").unwrap(), "Echo :////api/hello");
+        assert_eq!(
+            fs::read_to_string(front_root(&fixture).join("echo/index.html")).unwrap(),
+            "one"
+        );
+        let record = state
+            .lapps()
+            .lapp("echo")
+            .unwrap()
+            .user_settings_read()
+            .install
+            .clone()
+            .unwrap();
+        assert_eq!(
+            (record.id.as_deref(), record.version.as_str()),
+            (Some("org.test.echo"), "0.1.0")
+        );
+        assert_eq!(record.digest, inspection.digest);
+
+        // The same archive once more, as another lapp next to the first.
+        let again = state
+            .lapps
+            .inspect_lar(&fs::read(&path).unwrap(), "echo-0.1.0.lar")
+            .unwrap();
+        assert_eq!(again.new_name, "echo-2");
+        assert_eq!(again.options.candidates.len(), 1);
+        install(&fixture, &state, &path, InstallAction::New("echo-2".into())).unwrap();
+        assert!(get(&state, "echo-2").is_ok() && get(&state, "echo").is_ok());
+    }
+
+    #[test]
+    fn update_keeps_the_decisions_and_the_data_and_starts_the_new_backend() {
+        let fixture = Fixture::new("install-update");
+        fs::create_dir_all(&fixture.settings().back_root).unwrap();
+        let state = fixture.state();
+        let first = lar(&fixture, "echo-0.1.0.lar", ECHO_MANIFEST, "one", None);
+        install(&fixture, &state, &first, InstallAction::New("echo".into())).unwrap();
+
+        assert!(get(&state, "echo").is_ok());
+        state
+            .lapps()
+            .update_lapp(UpdateQuery::new("echo").autoload(true))
+            .unwrap();
+        let data = fixture.settings().data_root.join("echo");
+        fs::create_dir_all(&data).unwrap();
+        fs::write(data.join("kept.txt"), "data").unwrap();
+
+        let second = lar(
+            &fixture,
+            "echo-0.2.0.lar",
+            &ECHO_MANIFEST.replace("0.1.0", "0.2.0"),
+            "two",
+            None,
+        );
+        install(&fixture, &state, &second, InstallAction::Update("echo".into())).unwrap();
+
+        {
+            let lapps = state.lapps();
+            let lapp = lapps.lapp("echo").unwrap();
+            let user = lapp.user_settings_read();
+            assert!(user.autoload());
+            assert_eq!(user.install.as_ref().unwrap().version, "0.2.0");
+            // The version the lapp last ran with is for `init`, the installation does not touch it.
+            assert_eq!(user.application.app.version, "0.1.0");
+        }
+        assert!(!state.lapps.is_running("echo"));
+        assert!(get(&state, "echo").is_ok());
+        assert_eq!(
+            fs::read_to_string(front_root(&fixture).join("echo/index.html")).unwrap(),
+            "two"
+        );
+        assert_eq!(
+            fs::read_to_string(front_root(&fixture).join(".echo.prev/index.html")).unwrap(),
+            "one"
+        );
+        assert_eq!(fs::read_to_string(data.join("kept.txt")).unwrap(), "data");
+    }
+
+    #[test]
+    fn what_is_not_allowed_is_refused() {
+        let fixture = Fixture::new("install-refused");
+        fs::create_dir_all(&fixture.settings().back_root).unwrap();
+        let state = fixture.state();
+        let key = laplace_lar::generate_key();
+        let signed = lar(&fixture, "echo-0.1.0.lar", ECHO_MANIFEST, "one", Some(&key));
+        install(&fixture, &state, &signed, InstallAction::New("echo".into())).unwrap();
+        let refused = |result: Result<(), LappError>| matches!(result, Err(LappError::Install(_)));
+
+        // Another publisher, and an unsigned archive, do not update a signed lapp.
+        let stranger = laplace_lar::generate_key();
+        let foreign = lar(&fixture, "echo-0.2.0.lar", ECHO_MANIFEST, "evil", Some(&stranger));
+        assert!(refused(install(
+            &fixture,
+            &state,
+            &foreign,
+            InstallAction::Update("echo".into())
+        )));
+        let unsigned = lar(&fixture, "echo-0.3.0.lar", ECHO_MANIFEST, "evil", None);
+        assert!(refused(install(
+            &fixture,
+            &state,
+            &unsigned,
+            InstallAction::Update("echo".into())
+        )));
+        assert_eq!(
+            fs::read_to_string(front_root(&fixture).join("echo/index.html")).unwrap(),
+            "one"
+        );
+
+        // Names: taken, reserved, invalid, not a version of that lapp.
+        for name in ["echo", "laplace", "vendor", "Bad Name", ""] {
+            assert!(
+                refused(install(&fixture, &state, &signed, InstallAction::New(name.into()))),
+                "{name}"
+            );
+        }
+        assert!(refused(install(
+            &fixture,
+            &state,
+            &signed,
+            InstallAction::Update("other".into())
+        )));
+
+        // Not the archive that was inspected.
+        let result = state.lapps.install_lar(
+            &fs::read(&signed).unwrap(),
+            "echo-0.1.0.lar",
+            "00",
+            &InstallAction::New("x".into()),
+            &front_root(&fixture),
+        );
+        assert!(matches!(result, Err(LappError::Install(_))));
+
+        // A manifest that does not pass the checks. A signature that does not hold is refused by
+        // `Lar::verify`, which the tests of `laplace-lar` cover.
+        let bad = lar(&fixture, "bad.lar", "[application]\nid = \"nodots\"\n", "x", None);
+        assert!(matches!(
+            state.lapps.inspect_lar(&fs::read(&bad).unwrap(), "bad.lar"),
+            Err(LappError::Install(_))
+        ));
+    }
+
+    #[test]
+    fn installed_lapps_are_told_from_the_deployed_ones() {
+        use laplace_app_lib::lapps::install::installed_lapp_dirs;
+
+        let fixture = Fixture::new("install-dirs");
+        let (config, back, front) = (
+            fixture.root.join("config"),
+            fixture.root.join("back"),
+            front_root(&fixture),
+        );
+        fs::create_dir_all(&config).unwrap();
+        fs::write(
+            config.join("mine.toml"),
+            "[application]\nenabled = true\n\n[install]\nversion = \"1\"\n",
+        )
+        .unwrap();
+        fs::write(config.join("packaged.toml"), "[application]\nenabled = true\n").unwrap();
+        fs::write(config.join("broken.toml"), "not toml =").unwrap();
+
+        assert_eq!(installed_lapp_dirs(&config, &back, &front), [
+            back.join("mine"),
+            front.join("mine")
+        ]);
+        assert!(installed_lapp_dirs(&fixture.root.join("none"), &back, &front).is_empty());
+    }
+
+    #[test]
+    fn failed_replacement_is_finished_or_undone_at_startup() {
+        let fixture = Fixture::new("install-recover");
+        let (back, front) = (fixture.settings().back_root.clone(), front_root(&fixture));
+        let write = |root: &PathBuf, dir: &str, content: &str| {
+            fs::create_dir_all(root.join(dir)).unwrap();
+            fs::write(root.join(dir).join("f"), content).unwrap();
+        };
+        let read = |root: &PathBuf, dir: &str| fs::read_to_string(root.join(dir).join("f")).ok();
+
+        // Still unpacking: nothing was switched, the leftovers go.
+        write(&back, "a", "old");
+        write(&front, "a", "old");
+        write(&back, ".a.new", "new");
+        write(&front, ".a.tmp", "part");
+        // Unpacked, switched in one root only: the other one follows.
+        write(&back, "b", "new");
+        write(&back, ".b.prev", "old");
+        write(&front, "b", "old");
+        write(&front, ".b.new", "new");
+
+        recover(&[&back, &front]);
+
+        assert_eq!(
+            (read(&back, "a"), read(&front, "a")),
+            (Some("old".into()), Some("old".into()))
+        );
+        assert!(!back.join(".a.new").exists() && !front.join(".a.tmp").exists());
+        assert_eq!(
+            (read(&back, "b"), read(&front, "b")),
+            (Some("new".into()), Some("new".into()))
+        );
+        assert_eq!(read(&front, ".b.prev"), Some("old".into()));
+        assert!(!front.join(".b.new").exists());
     }
 }

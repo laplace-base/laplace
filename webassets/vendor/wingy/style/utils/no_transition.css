@@ -1,0 +1,11 @@
+/* Set by `wingy-hypertext-web` (`util::color_scheme::without_transitions`) for
+ * the moment the color scheme is switched. A scheme change is a change of the
+ * values behind the color properties, so every element that transitions its
+ * colors — form controls, buttons — would otherwise fade into the new scheme
+ * while the surfaces around it switch at once. */
+.no-transition,
+.no-transition *,
+.no-transition *::before,
+.no-transition *::after {
+  transition: none !important;
+}

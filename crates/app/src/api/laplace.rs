@@ -6,11 +6,12 @@ use laplace_settings::lapp::{self, LappInfo, LappSide};
 use tauri::webview::{DownloadEvent, NewWindowResponse, PageLoadEvent};
 use tauri::{AppHandle, Manager as _, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
-use crate::State;
 #[cfg(target_os = "android")]
 use crate::android;
 use crate::assets::{is_navigation_allowed, lapp_url};
+use crate::lapps::install::{InstallAction, LarInspection};
 use crate::lapps::{LappError, LappResult};
+use crate::{PendingLar, State};
 
 #[tauri::command]
 pub fn get_lang(state: tauri::State<State>) -> String {
@@ -63,7 +64,7 @@ pub async fn update_lapp(
     let (lapp_info, updated) = tauri::async_runtime::spawn_blocking(move || {
         handle
             .state::<State>()
-            .lapps
+            .lapps()
             .update_lapp(query)
             .map(|(lapp, updated)| (lapp.info(&updated.lapp_name), updated))
     })
@@ -91,12 +92,94 @@ pub async fn update_lapp(
     Ok(lapp_info)
 }
 
+/// The header of `inspect_lar` with the percent-encoded name of the archive file.
+pub const FILE_NAME_HEADER: &str = "x-file-name";
+
+/// Reads and checks a lapp archive — the raw body of the command, the file the user has chosen in
+/// the launcher — tells what it is and what can be done with it, and keeps it for `install_lar`.
+#[tauri::command]
+pub async fn inspect_lar(
+    app: AppHandle,
+    webview_window: WebviewWindow,
+    request: tauri::ipc::Request<'_>,
+) -> Result<LarInspection, String> {
+    require_launcher(webview_window.label(), "inspect_lar").map_err(reject)?;
+    let tauri::ipc::InvokeBody::Raw(content) = request.body() else {
+        return Err(reject("The archive is not sent as the raw body"));
+    };
+    let content = content.clone();
+    let file_name = request
+        .headers()
+        .get(FILE_NAME_HEADER)
+        .and_then(|name| name.to_str().ok())
+        .map(|name| {
+            percent_encoding::percent_decode_str(name)
+                .decode_utf8_lossy()
+                .into_owned()
+        })
+        .unwrap_or_default();
+
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<State>();
+        let inspection = state.lapps.inspect_lar(&content, &file_name)?;
+        *state.pending_lar.lock().unwrap_or_else(|err| err.into_inner()) = Some(PendingLar { file_name, content });
+        Ok(inspection)
+    })
+    .await
+    .map_err(|err| reject(format!("The archive inspection task has failed: {err}")))?
+    .map_err(|err: LappError| reject(err))
+}
+
+/// Installs the archive `inspect_lar` has kept, if it is the one with `digest`, as `action` says. A
+/// new lapp gets its scheme at once; an open window of an updated one is reloaded.
+#[tauri::command]
+pub async fn install_lar(
+    app: AppHandle,
+    webview_window: WebviewWindow,
+    digest: String,
+    action: InstallAction,
+) -> Result<LappInfo, String> {
+    require_launcher(webview_window.label(), "install_lar").map_err(reject)?;
+    let handle = app.clone();
+    let install_action = action.clone();
+    let info = tauri::async_runtime::spawn_blocking(move || {
+        let state = handle.state::<State>();
+        let pending = state.pending_lar.lock().unwrap_or_else(|err| err.into_inner()).take();
+        let pending = pending.ok_or_else(|| LappError::Install("no archive has been inspected".into()))?;
+        state.lapps.install_lar(
+            &pending.content,
+            &pending.file_name,
+            &digest,
+            &install_action,
+            state.assets.root(),
+        )
+    })
+    .await
+    .map_err(|err| reject(format!("The lapp installation task has failed: {err}")))?
+    .map_err(reject)?;
+
+    match action {
+        InstallAction::New(name) => crate::register_lapp_scheme(&app, &name).map_err(reject)?,
+        InstallAction::Update(name) => {
+            if let Some(window) = app.get_webview_window(&name) {
+                window
+                    .reload()
+                    .unwrap_or_else(|err| log::warn!("Failed to reload the window of lapp '{name}': {err}"));
+            }
+        },
+    }
+    Ok(info)
+}
+
 /// Runs off the main thread: it waits for a call in progress to stop the backend.
 #[tauri::command]
 pub async fn stop_lapp(app: AppHandle, webview_window: WebviewWindow, name: String) -> Result<LappInfo, String> {
     require_launcher(webview_window.label(), "stop_lapp").map_err(reject)?;
     tauri::async_runtime::spawn_blocking(move || {
-        app.state::<State>().lapps.stop_lapp(&name).map(|lapp| lapp.info(&name))
+        app.state::<State>()
+            .lapps()
+            .stop_lapp(&name)
+            .map(|lapp| lapp.info(&name))
     })
     .await
     .map_err(|err| reject(format!("The lapp stop task has failed: {err}")))?
@@ -113,7 +196,7 @@ pub async fn open_lapp(
 ) -> Result<(), String> {
     require_launcher(webview_window.label(), "open_lapp").map_err(reject)?;
     log::debug!("Open lapp: {name}");
-    let title = state.lapps.check_open(name).map_err(reject)?.title(name);
+    let title = state.lapps().check_open(name).map_err(reject)?.title(name);
 
     // The window label is the lapp name — that is what `handle_http` routes by — so a lapp has a
     // single window, and opening it again raises the one that is there instead of failing on the
@@ -207,6 +290,8 @@ mod tests {
 
         assert!(require_launcher("echo", "stop_lapp").is_err());
         assert!(require_launcher("echo", "set_lang").is_err());
+        assert!(require_launcher("echo", "inspect_lar").is_err());
+        assert!(require_launcher("echo", "install_lar").is_err());
         let err = require_launcher("echo", "update_lapp").unwrap_err();
         assert!(matches!(
             &err,
