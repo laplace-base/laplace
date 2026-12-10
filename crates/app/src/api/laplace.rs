@@ -9,7 +9,7 @@ use tauri::{AppHandle, Manager as _, WebviewUrl, WebviewWindow, WebviewWindowBui
 #[cfg(target_os = "android")]
 use crate::android;
 use crate::assets::{is_navigation_allowed, lapp_url};
-use crate::lapps::install::{InstallAction, LarInspection};
+use crate::lapps::install::{InstallAction, LarInspection, RemovalInfo, RemovedData};
 use crate::lapps::{LappError, LappResult};
 use crate::{PendingLar, State};
 
@@ -171,6 +171,45 @@ pub async fn install_lar(
     Ok(info)
 }
 
+/// What removing the lapp `name` is about, for the launcher to ask the user: the lapp and its data.
+#[tauri::command]
+pub fn removal_info(
+    webview_window: WebviewWindow,
+    state: tauri::State<State>,
+    name: &str,
+) -> Result<RemovalInfo, String> {
+    require_launcher(webview_window.label(), "removal_info").map_err(reject)?;
+
+    state.lapps.removal_info(name, state.assets.root()).map_err(reject)
+}
+
+/// Removes the lapp `name`, closing its window; its data only with `remove_data`, and only that of
+/// its default data directory. Runs off the main thread: it waits for a call in progress to stop
+/// the backend.
+#[tauri::command]
+pub async fn remove_lapp(
+    app: AppHandle,
+    webview_window: WebviewWindow,
+    name: String,
+    remove_data: bool,
+) -> Result<RemovedData, String> {
+    require_launcher(webview_window.label(), "remove_lapp").map_err(reject)?;
+
+    if let Some(window) = app.get_webview_window(&name) {
+        window
+            .destroy()
+            .unwrap_or_else(|err| log::warn!("Failed to close the window of lapp '{name}': {err}"));
+    }
+
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<State>();
+        state.lapps.remove_lapp(&name, remove_data, state.assets.root())
+    })
+    .await
+    .map_err(|err| reject(format!("The lapp removal task has failed: {err}")))?
+    .map_err(reject)
+}
+
 /// Runs off the main thread: it waits for a call in progress to stop the backend.
 #[tauri::command]
 pub async fn stop_lapp(app: AppHandle, webview_window: WebviewWindow, name: String) -> Result<LappInfo, String> {
@@ -292,6 +331,8 @@ mod tests {
         assert!(require_launcher("echo", "set_lang").is_err());
         assert!(require_launcher("echo", "inspect_lar").is_err());
         assert!(require_launcher("echo", "install_lar").is_err());
+        assert!(require_launcher("echo", "removal_info").is_err());
+        assert!(require_launcher("echo", "remove_lapp").is_err());
         let err = require_launcher("echo", "update_lapp").unwrap_err();
         assert!(matches!(
             &err,

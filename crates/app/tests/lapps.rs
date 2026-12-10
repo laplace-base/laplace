@@ -74,12 +74,15 @@ impl Fixture {
     }
 
     fn state(&self) -> State {
-        State {
-            lang: laplace_app_lib::lang::Lang::new("en".into(), None),
-            lapps: LappsManager::load(self.settings().clone()),
-            assets: std::sync::Arc::new(laplace_app_lib::assets::FsStoredAssets::new(self.root.join("front"))),
-            pending_lar: Default::default(),
-        }
+        State::new(
+            laplace_app_lib::lang::Lang::new("en".into(), None),
+            LappsManager::load(self.settings().clone()),
+            std::sync::Arc::new(laplace_app_lib::assets::FsStoredAssets::new(self.root.join("front"))),
+        )
+    }
+
+    fn front_root(&self) -> PathBuf {
+        self.root.join("front")
     }
 }
 
@@ -1252,6 +1255,7 @@ fn lapp_request_goes_to_the_target_the_user_has_bound() {
 mod install {
     use laplace_app_lib::lapps::install::{InstallAction, recover};
     use laplace_lar::Lar;
+    use laplace_settings::lapp::install::RemovedData;
 
     use super::*;
 
@@ -1282,17 +1286,13 @@ mod install {
         path
     }
 
-    fn front_root(fixture: &Fixture) -> PathBuf {
-        fixture.root.join("front")
-    }
-
     fn install(fixture: &Fixture, state: &State, path: &PathBuf, action: InstallAction) -> Result<(), LappError> {
         let file_name = path.file_name().unwrap().to_str().unwrap();
         let content = fs::read(path).unwrap();
         let inspection = state.lapps.inspect_lar(&content, file_name)?;
         state
             .lapps
-            .install_lar(&content, file_name, &inspection.digest, &action, &front_root(fixture))
+            .install_lar(&content, file_name, &inspection.digest, &action, &fixture.front_root())
             .map(drop)
     }
 
@@ -1314,7 +1314,7 @@ mod install {
         install(&fixture, &state, &path, InstallAction::New("echo".into())).unwrap();
         assert_eq!(get(&state, "echo").unwrap(), "Echo :////api/hello");
         assert_eq!(
-            fs::read_to_string(front_root(&fixture).join("echo/index.html")).unwrap(),
+            fs::read_to_string(fixture.front_root().join("echo/index.html")).unwrap(),
             "one"
         );
         let record = state
@@ -1380,11 +1380,11 @@ mod install {
         assert!(!state.lapps.is_running("echo"));
         assert!(get(&state, "echo").is_ok());
         assert_eq!(
-            fs::read_to_string(front_root(&fixture).join("echo/index.html")).unwrap(),
+            fs::read_to_string(fixture.front_root().join("echo/index.html")).unwrap(),
             "two"
         );
         assert_eq!(
-            fs::read_to_string(front_root(&fixture).join(".echo.prev/index.html")).unwrap(),
+            fs::read_to_string(fixture.front_root().join(".echo.prev/index.html")).unwrap(),
             "one"
         );
         assert_eq!(fs::read_to_string(data.join("kept.txt")).unwrap(), "data");
@@ -1417,7 +1417,7 @@ mod install {
             InstallAction::Update("echo".into())
         )));
         assert_eq!(
-            fs::read_to_string(front_root(&fixture).join("echo/index.html")).unwrap(),
+            fs::read_to_string(fixture.front_root().join("echo/index.html")).unwrap(),
             "one"
         );
 
@@ -1441,7 +1441,7 @@ mod install {
             "echo-0.1.0.lar",
             "00",
             &InstallAction::New("x".into()),
-            &front_root(&fixture),
+            &fixture.front_root(),
         );
         assert!(matches!(result, Err(LappError::Install(_))));
 
@@ -1454,6 +1454,234 @@ mod install {
         ));
     }
 
+    /// The `echo` lapp installed from an archive, with the settings `user` appended to its decisions.
+    fn installed_echo(test: &str, user: &str) -> (Fixture, State) {
+        let fixture = Fixture::new(test);
+        fs::create_dir_all(&fixture.settings().back_root).unwrap();
+        let state = fixture.state();
+        let path = lar(&fixture, "echo-0.1.0.lar", ECHO_MANIFEST, "one", None);
+
+        install(&fixture, &state, &path, InstallAction::New("echo".into())).unwrap();
+
+        if !user.is_empty() {
+            let config = fixture.settings().user_config_path("echo");
+            let decisions = fs::read_to_string(&config).unwrap();
+            fs::write(
+                &config,
+                decisions.replacen("[application]", &format!("[application]\n{user}"), 1),
+            )
+            .unwrap();
+            state.lapps.guard().register("echo").unwrap();
+        }
+        (fixture, state)
+    }
+
+    #[test]
+    fn removed_lapp_leaves_nothing_but_its_data() {
+        let (fixture, state) = installed_echo("remove", "");
+        let (settings, front_root) = (fixture.settings().clone(), &fixture.front_root());
+        assert!(get(&state, "echo").is_ok());
+
+        state
+            .lapps
+            .guard()
+            .update_lapp(UpdateQuery::new("echo").autoload(true))
+            .unwrap();
+        let data = settings.data_root.join("echo");
+        fs::create_dir_all(&data).unwrap();
+        fs::write(data.join("kept.txt"), "data").unwrap();
+        // The leftovers of installations go with the lapp.
+        for leftover in [".echo.prev", ".echo.new", ".echo.tmp"] {
+            fs::create_dir_all(front_root.join(leftover)).unwrap();
+            fs::create_dir_all(settings.back_root.join(leftover)).unwrap();
+        }
+
+        let info = state.lapps.removal_info("echo", &front_root).unwrap();
+        assert_eq!(
+            (info.title.as_str(), info.id.as_deref()),
+            ("Echo", Some("org.test.echo"))
+        );
+        assert!(info.has_default_data && info.external_data_dir.is_none());
+
+        assert_eq!(
+            state.lapps.remove_lapp("echo", false, &front_root).unwrap(),
+            RemovedData::Kept(data.clone())
+        );
+        assert!(state.lapps.guard().lapp("echo").is_none());
+        assert!(matches!(
+            get(&state, "echo"),
+            Err(HttpError::Lapp(LappError::NotFound(_)))
+        ));
+        for root in [&settings.back_root, &front_root] {
+            let left: Vec<_> = fs::read_dir(root)
+                .unwrap()
+                .flatten()
+                .map(|entry| entry.file_name())
+                .collect();
+            assert!(left.is_empty(), "{left:?}");
+        }
+        assert!(!settings.user_config_path("echo").exists());
+        assert_eq!(fs::read_to_string(data.join("kept.txt")).unwrap(), "data");
+        // Its scheme stays registered, and serves nothing.
+        assert!(state.window_csp("echo").is_none());
+        assert!(state.window_csp("laplace").is_some());
+        assert!(!state.claim_scheme("laplace"));
+
+        // The next lapp of the name starts anew, without the decisions of the removed one.
+        let path = fixture.root.join("echo-0.1.0.lar");
+        install(&fixture, &state, &path, InstallAction::New("echo".into())).unwrap();
+        assert!(
+            !state
+                .lapps
+                .guard()
+                .lapp("echo")
+                .unwrap()
+                .user_settings_read()
+                .autoload()
+        );
+        assert!(get(&state, "echo").is_ok());
+        assert!(state.window_csp("echo").is_some());
+
+        // Now with the data.
+        assert_eq!(
+            state.lapps.remove_lapp("echo", true, &front_root).unwrap(),
+            RemovedData::Removed
+        );
+        assert!(!data.exists());
+        assert!(matches!(
+            state.lapps.remove_lapp("echo", true, &front_root),
+            Err(LappError::NotFound(_))
+        ));
+    }
+
+    #[test]
+    fn data_outside_of_the_default_directory_is_never_removed() {
+        let fixture_root = env::temp_dir().join(format!("laplace-lapps-{}-remove-outside-data", process::id()));
+        fs::remove_dir_all(&fixture_root).ok();
+        let outside = fixture_root.join("mine");
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("note.md"), "mine").unwrap();
+
+        for data_dir in [outside.to_str().unwrap().to_owned(), "../../mine2".to_owned()] {
+            let (fixture, state) = installed_echo("remove-outside", &format!("data_dir = \"{data_dir}\"\n"));
+            let front_root = fixture.front_root();
+            let relative = fixture.root.join("mine2");
+
+            fs::create_dir_all(&relative).unwrap();
+            fs::write(relative.join("note.md"), "mine").unwrap();
+
+            let external = if data_dir.starts_with("..") {
+                relative
+            } else {
+                outside.clone()
+            };
+
+            // An empty default directory is not data.
+            fs::create_dir_all(fixture.settings().data_root.join("echo")).unwrap();
+
+            let info = state.lapps.removal_info("echo", &front_root).unwrap();
+            let external = fs::canonicalize(external).unwrap();
+            assert_eq!(
+                info.external_data_dir.as_deref(),
+                Some(external.as_path()),
+                "{data_dir}"
+            );
+            assert!(info.has_external_data && !info.has_default_data);
+
+            assert_eq!(
+                state.lapps.remove_lapp("echo", true, &front_root).unwrap(),
+                RemovedData::None
+            );
+            assert_eq!(fs::read_to_string(external.join("note.md")).unwrap(), "mine");
+            assert!(!fixture.settings().data_root.join("echo").exists());
+        }
+        fs::remove_dir_all(fixture_root).ok();
+    }
+
+    /// `..` is resolved as the system does it — through the symlink — not by the text of the path.
+    #[cfg(unix)]
+    #[test]
+    fn data_directory_is_told_by_where_it_leads() {
+        let (fixture, state) = installed_echo("remove-symlink-data", "data_dir = \"../../mine\"\n");
+        let front = fixture.front_root();
+        let data_root = &fixture.settings().data_root;
+
+        // `data/echo` is a link to `real/deep/echo`, so `data/echo/../../mine` is `real/mine`, while
+        // the text of the path says `mine` next to `data`.
+        let target = fixture.root.join("real/deep/echo");
+        fs::create_dir_all(&target).unwrap();
+        fs::create_dir_all(data_root).unwrap();
+        std::os::unix::fs::symlink(&target, data_root.join("echo")).unwrap();
+        let real = fixture.root.join("real/mine");
+        fs::create_dir_all(&real).unwrap();
+        fs::write(real.join("note.md"), "mine").unwrap();
+
+        let info = state.lapps.removal_info("echo", &front).unwrap();
+        assert_eq!(info.external_data_dir, Some(fs::canonicalize(&real).unwrap()));
+        assert!(info.has_external_data && !info.has_default_data);
+
+        // A data directory within the linked default one is still within it.
+        let config = fixture.settings().user_config_path("echo");
+        let decisions = fs::read_to_string(&config).unwrap();
+        fs::write(&config, decisions.replace("../../mine", "notes")).unwrap();
+        state.lapps.guard().register("echo").unwrap();
+        fs::create_dir_all(target.join("notes")).unwrap();
+        let info = state.lapps.removal_info("echo", &front).unwrap();
+        assert!(info.external_data_dir.is_none() && info.has_default_data);
+
+        // The link goes with the lapp, what it leads to stays.
+        assert_eq!(
+            state.lapps.remove_lapp("echo", true, &front).unwrap(),
+            RemovedData::Removed
+        );
+        assert!(!data_root.join("echo").exists() && target.join("notes").exists());
+        assert_eq!(fs::read_to_string(real.join("note.md")).unwrap(), "mine");
+    }
+
+    #[test]
+    fn data_directory_within_the_default_one_goes_with_it() {
+        let (fixture, state) = installed_echo("remove-inner-data", "data_dir = \"notes\"\n");
+        let front = fixture.front_root();
+        let data = fixture.settings().data_root.join("echo");
+
+        // No directory at all, then one with the inner directory of the lapp.
+        let info = state.lapps.removal_info("echo", &front).unwrap();
+        assert!(!info.has_default_data && info.external_data_dir.is_none());
+        fs::create_dir_all(data.join("notes")).unwrap();
+        fs::write(data.join("notes/a.md"), "a").unwrap();
+        let info = state.lapps.removal_info("echo", &front).unwrap();
+        assert!(info.has_default_data && info.external_data_dir.is_none());
+
+        assert_eq!(
+            state.lapps.remove_lapp("echo", true, &front).unwrap(),
+            RemovedData::Removed
+        );
+        assert!(!data.exists());
+    }
+
+    #[test]
+    fn what_cannot_be_removed_and_what_is_left_of_a_failed_removal() {
+        let (fixture, state) = installed_echo("remove-refused", "");
+        let front = fixture.front_root();
+
+        for name in ["laplace", "vendor", "../echo", "", "missing"] {
+            assert!(state.lapps.remove_lapp(name, true, &front).is_err(), "{name}");
+            assert!(state.lapps.removal_info(name, &front).is_err(), "{name}");
+        }
+        assert!(get(&state, "echo").is_ok());
+
+        // Out of the registry, but with files left: removed by the name all the same.
+        state.lapps.guard().unregister("echo");
+        let info = state.lapps.removal_info("echo", &front).unwrap();
+        assert_eq!((info.title.as_str(), info.id), ("echo", None));
+        assert_eq!(
+            state.lapps.remove_lapp("echo", false, &front).unwrap(),
+            RemovedData::None
+        );
+        assert!(!fixture.settings().back_root.join("echo").exists() && !front.join("echo").exists());
+        assert!(!fixture.settings().user_config_path("echo").exists());
+    }
+
     #[test]
     fn installed_lapps_are_told_from_the_deployed_ones() {
         use laplace_app_lib::lapps::install::installed_lapp_dirs;
@@ -1462,7 +1690,7 @@ mod install {
         let (config, back, front) = (
             fixture.root.join("config"),
             fixture.root.join("back"),
-            front_root(&fixture),
+            fixture.front_root(),
         );
         fs::create_dir_all(&config).unwrap();
         fs::write(
@@ -1483,7 +1711,7 @@ mod install {
     #[test]
     fn failed_replacement_is_finished_or_undone_at_startup() {
         let fixture = Fixture::new("install-recover");
-        let (back, front) = (fixture.settings().back_root.clone(), front_root(&fixture));
+        let (back, front) = (fixture.settings().back_root.clone(), fixture.front_root());
         let write = |root: &PathBuf, dir: &str, content: &str| {
             fs::create_dir_all(root.join(dir)).unwrap();
             fs::write(root.join(dir).join("f"), content).unwrap();

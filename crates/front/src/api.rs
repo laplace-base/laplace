@@ -1,7 +1,7 @@
 use laplace_front_api::http::Error;
 use laplace_front_api::{invoke_without_args, try_invoke, try_invoke_with_options};
 use laplace_settings::lapp::LappInfo;
-use laplace_settings::lapp::install::{InstallAction, LarInspection};
+use laplace_settings::lapp::install::{InstallAction, LarInspection, RemovalInfo, RemovedData};
 use laplace_settings::lapp::update::UpdateQuery;
 use serde::Serialize;
 use wasm_bindgen::JsValue;
@@ -51,6 +51,26 @@ pub async fn install_lar(digest: &str, action: &InstallAction) -> Result<LappInf
 #[derive(Serialize)]
 struct NameArgs<'a> {
     name: &'a str,
+}
+
+/// What removing the lapp `name` is about: the lapp and its data.
+pub async fn removal_info(name: &str) -> Result<RemovalInfo, Error> {
+    let info = try_invoke("removal_info", serde_wasm_bindgen::to_value(&NameArgs { name })?).await?;
+    Ok(serde_wasm_bindgen::from_value(info)?)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RemoveArgs<'a> {
+    name: &'a str,
+    remove_data: bool,
+}
+
+/// Removes the lapp `name`, and the data of its default data directory with `remove_data`; what has
+/// become of that data.
+pub async fn remove_lapp(name: &str, remove_data: bool) -> Result<RemovedData, Error> {
+    let args = serde_wasm_bindgen::to_value(&RemoveArgs { name, remove_data })?;
+    Ok(serde_wasm_bindgen::from_value(try_invoke("remove_lapp", args).await?)?)
 }
 
 /// The registered lapps, without the launcher, by name.

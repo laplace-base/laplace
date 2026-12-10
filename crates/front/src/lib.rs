@@ -27,6 +27,7 @@ mod add;
 mod api;
 mod i18n;
 mod lapps;
+mod remove;
 mod settings;
 
 // The strings of the launcher: English built in, `crates/front/locales/en.toml`, and the other
@@ -89,6 +90,8 @@ pub async fn route(path: &str, params: &str) -> String {
     if path == "/lang" {
         change_lang(params.get("lang").map(String::as_str).unwrap_or_default()).await
     } else if let Some(html) = add::route(path, &params).await {
+        html
+    } else if let Some(html) = remove::route(path, &params).await {
         html
     } else {
         lapps::route(path, &params).await.unwrap_or_else(|| {
@@ -194,6 +197,7 @@ fn page(error: Option<&str>) -> impl Renderable + '_ {
                     </div>
                     (main_section(""))
                     (add::dialog())
+                    (remove::dialog())
                 </main>
                 <aside>
                 </aside>

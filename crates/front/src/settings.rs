@@ -23,9 +23,11 @@ use wingy_hypertext::component::checkbox::Checkbox;
 use wingy_hypertext::component::checkbox_group::CheckboxGroup;
 use wingy_hypertext::component::input::Input;
 use wingy_hypertext::component::switch::Switch;
+use wingy_hypertext::htmx::HtmxSetters;
 use wingy_hypertext::layout::details::{Details, DetailsBody, DetailsHeader};
 
 use crate::lapps::row_selector;
+use crate::remove;
 
 /// The htmx attributes of a control: posted to `$path` on `change`, with `$vals` and its own input;
 /// the answer replaces `$target`, the row of the lapp.
@@ -199,6 +201,19 @@ fn section(lapp: &LappInfo) -> impl Renderable + '_ {
             (hosts(lapp, LappSide::Front))
             (hosts(lapp, LappSide::Back))
             <span class="lapp-settings-label">(t!("settings.data_dir", dir = data_dir))</span>
+            // The dialog asks before anything is removed.
+            <div>
+                <Button
+                    class=SIZE_SMALL
+                    variant=(wingy_hypertext::variant::Variant::Danger)
+                    appearance=Outlined
+                    hx_post=(remove::info_path(&lapp.name))
+                    hx_target=(remove::BODY_SELECTOR)
+                    hx_swap="innerHTML"
+                >
+                    (t!("remove.button"))
+                </Button>
+            </div>
         </div>
     }
 }

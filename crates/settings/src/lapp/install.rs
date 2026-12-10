@@ -5,6 +5,8 @@
 //! signature of the archive is verified with, never anything the manifest says. Without an id, a
 //! lapp is told by its local name.
 
+use std::path::PathBuf;
+
 use serde::{Deserialize, Serialize};
 use strum::IntoStaticStr;
 
@@ -145,6 +147,34 @@ pub enum InstallAction {
     Update(String),
     /// Install a new lapp under this name.
     New(String),
+}
+
+/// What removing a lapp is about, for the user to confirm: the lapp and its data.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemovalInfo {
+    pub name: String,
+    pub title: String,
+    pub id: Option<String>,
+    /// The default data directory of the lapp, `<data_root>/<name>/`: removed only if the user
+    /// says so.
+    pub default_data_dir: PathBuf,
+    /// Whether there is anything in it.
+    pub has_default_data: bool,
+    /// The data directory of the lapp, if the user has put it outside of the default one: it is
+    /// never removed.
+    pub external_data_dir: Option<PathBuf>,
+    pub has_external_data: bool,
+}
+
+/// What has become of the data in the default data directory of a removed lapp.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RemovedData {
+    /// There was none.
+    None,
+    /// It is kept there.
+    Kept(PathBuf),
+    Removed,
 }
 
 pub fn install_options(archive: &ArchiveIdentity, installed: &[InstalledLapp]) -> InstallOptions {

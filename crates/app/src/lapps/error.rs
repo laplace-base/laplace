@@ -41,6 +41,9 @@ pub enum LappError {
     #[error("The lapp is not installed: {0}")]
     Install(String),
 
+    #[error("The lapp is not removed: {0}")]
+    Remove(String),
+
     // Boxed: the archive error is large, and this one is returned by every request.
     #[error("The lapp archive is not accepted: {0}")]
     Lar(Box<laplace_lar::LarError>),

@@ -2,6 +2,7 @@ use std::sync::{Arc, Mutex};
 
 use laplace_settings::LaplaceSettings;
 use laplace_settings::lapp::{EffectiveHosts, MAIN_NAME};
+use papaya::HashSet;
 use tauri::Manager as _;
 
 use crate::assets::{FsStoredAssets, NoAssets};
@@ -30,6 +31,10 @@ pub struct State {
     /// The archive the launcher has inspected last, kept until it is installed: so what is
     /// installed is what the user has seen.
     pub pending_lar: Mutex<Option<PendingLar>>,
+    /// The names of the lapps whose schemes are registered in this run. A scheme cannot be taken
+    /// back, nor registered twice: the one of a removed lapp stays and serves the next lapp of the
+    /// name.
+    pub schemes: HashSet<String>,
 }
 
 pub struct PendingLar {
@@ -38,8 +43,37 @@ pub struct PendingLar {
 }
 
 impl State {
+    pub fn new(lang: Lang, lapps: LappsManager, assets: Arc<FsStoredAssets>) -> Self {
+        let schemes = lapps.guard().names().chain([MAIN_NAME]).map(str::to_owned).collect();
+        Self {
+            lang,
+            lapps,
+            assets,
+            pending_lar: Default::default(),
+            schemes,
+        }
+    }
+
     pub fn lapps(&self) -> LappsGuard<'_> {
         self.lapps.guard()
+    }
+
+    /// Whether the scheme of the lapp `lapp_name` is still to be registered: true once for a name.
+    pub fn claim_scheme(&self, lapp_name: &str) -> bool {
+        self.schemes.pin().insert(lapp_name.to_owned())
+    }
+
+    /// The `Content-Security-Policy` of the window of `lapp_name`: of a lapp of the registry, or of
+    /// the launcher, which is not in it and needs nothing external. None for any other name — a
+    /// removed lapp, whose scheme is still registered.
+    pub fn window_csp(&self, lapp_name: &str) -> Option<String> {
+        match self.lapps().lapp(lapp_name) {
+            Some(lapp) => Some(lapp.csp(lapp_name)),
+            None if lapp_name == MAIN_NAME => {
+                Some(csp::policy(lapp_name, &Default::default(), &EffectiveHosts::default()))
+            },
+            None => None,
+        }
     }
 }
 
@@ -56,19 +90,28 @@ fn respond_asset<R: tauri::Runtime>(
     let app = ctx.app_handle().clone();
 
     tauri::async_runtime::spawn_blocking(move || {
-        // The launcher is not in the registry and needs nothing external.
-        let csp = app.state::<State>().lapps().lapp(&lapp_name).map_or_else(
-            || csp::policy(&lapp_name, &Default::default(), &EffectiveHosts::default()),
-            |lapp| lapp.csp(&lapp_name),
-        );
-        responder.respond(assets.respond(&lapp_name, &webview_label, &request, &csp))
+        let response = match app.state::<State>().window_csp(&lapp_name) {
+            Some(csp) => assets.respond(&lapp_name, &webview_label, &request, &csp),
+            None => {
+                log::warn!("Lapp '{lapp_name}' is not registered: its scheme serves nothing");
+                assets::status(tauri::http::StatusCode::FORBIDDEN)
+            },
+        };
+        responder.respond(response)
     });
 }
 
 /// Registers the scheme of the lapp `lapp_name`, installed while the platform runs: a plugin is the
 /// way to add a scheme after the application is built. The windows opened after it get the scheme.
 pub fn register_lapp_scheme(app: &tauri::AppHandle, lapp_name: &str) -> tauri::Result<()> {
-    let assets = app.state::<State>().assets.clone();
+    let state = app.state::<State>();
+
+    // The scheme of a lapp removed in this run is still there, and serves this one.
+    if !state.claim_scheme(lapp_name) {
+        return Ok(());
+    }
+
+    let assets = state.assets.clone();
     let scheme = assets::lapp_scheme(lapp_name);
     let lapp_name = lapp_name.to_owned();
     // A plugin name is static; the plugins of the lapps installed in a run are few.
@@ -162,12 +205,7 @@ fn start(lang: Lang, lapps: LappsManager, assets: FsStoredAssets) {
     }
 
     builder
-        .manage(State {
-            lang,
-            lapps,
-            assets,
-            pending_lar: Default::default(),
-        })
+        .manage(State::new(lang, lapps, assets))
         .invoke_handler(tauri::generate_handler![
             api::laplace::get_lang,
             api::laplace::set_lang,
@@ -177,6 +215,8 @@ fn start(lang: Lang, lapps: LappsManager, assets: FsStoredAssets) {
             api::laplace::stop_lapp,
             api::laplace::inspect_lar,
             api::laplace::install_lar,
+            api::laplace::removal_info,
+            api::laplace::remove_lapp,
             api::http::handle_http,
             api::http::request_lapp,
             api::channel::subscribe,

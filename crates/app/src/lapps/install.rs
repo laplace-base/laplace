@@ -9,13 +9,13 @@
 //! been switched yet, so the leftovers are removed; without one, every `.new` is switched. `.prev`,
 //! the version before, stays until the next update of the lapp; the data is not rolled back.
 
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
+use std::{fs, io, path};
 
 use laplace_lar::{Lar, Limits, fingerprint, hex};
 use laplace_settings::lapp::install::{ArchiveIdentity, InstallOptions, InstallSettings, install_options};
-pub use laplace_settings::lapp::install::{InstallAction, LarInspection};
+pub use laplace_settings::lapp::install::{InstallAction, LarInspection, RemovalInfo, RemovedData};
 use laplace_settings::lapp::{self, LappInfo, LappManifestSettings, LappUserSettings};
 
 use crate::lapps::{LappError, LappResult, LappsManager};
@@ -38,9 +38,9 @@ fn dir(root: &Path, name: &str, suffix: &str) -> PathBuf {
 
 impl LappsManager {
     fn check_lar(&self, content: &[u8], file_name: &str) -> LappResult<Checked> {
-        let lar = Lar::read(std::io::Cursor::new(content), Limits::default())?;
+        let lar = Lar::read(io::Cursor::new(content), Limits::default())?;
         let publisher = lar.verify()?.map(|key| hex(key.as_bytes()));
-        let manifest = std::str::from_utf8(lar.manifest())
+        let manifest = str::from_utf8(lar.manifest())
             .map_err(|_| install_error("the manifest is not UTF-8"))
             .and_then(|content| {
                 LappManifestSettings::parse("", content).map_err(|err| install_error(format!("the manifest: {err}")))
@@ -201,6 +201,146 @@ impl LappsManager {
     }
 }
 
+/// Where `path` leads: resolved by the file system — symlinks and all — as far as the path exists,
+/// and by its text from there on, where nothing can be a symlink. `canonicalize` alone would not do:
+/// a data directory need not exist before the backend of its lapp has run.
+fn resolved(path: &Path) -> PathBuf {
+    let path = path::absolute(path).unwrap_or_else(|_| path.to_owned());
+    let mut resolved = PathBuf::new();
+    let mut exists = true;
+
+    for component in path.components() {
+        match component {
+            Component::CurDir => {},
+            // What is resolved so far has no symlinks left in it, so its parent is the parent.
+            Component::ParentDir => {
+                resolved.pop();
+            },
+            component => {
+                resolved.push(component);
+                if exists {
+                    match fs::canonicalize(&resolved) {
+                        Ok(canonical) => resolved = canonical,
+                        Err(_) => exists = false,
+                    }
+                }
+            },
+        }
+    }
+    resolved
+}
+
+fn has_entries(dir: &Path) -> bool {
+    fs::read_dir(dir).is_ok_and(|mut entries| entries.next().is_some())
+}
+
+impl LappsManager {
+    fn check_removable(name: &str) -> LappResult<()> {
+        if lapp::is_valid_name(name) && !lapp::is_reserved(name) {
+            Ok(())
+        } else {
+            Err(LappError::Remove(format!("'{name}' is not a lapp that can be removed")))
+        }
+    }
+
+    /// The directories and the file of the lapp `name` in the roots of its author and in the
+    /// decisions of the user: what a removal removes whatever the data.
+    fn lapp_paths(&self, name: &str, front_root: &Path) -> Vec<PathBuf> {
+        let mut paths = Vec::new();
+        for root in [self.settings().back_root.as_path(), front_root] {
+            paths.push(root.join(name));
+            paths.extend(["tmp", "new", "prev"].map(|suffix| dir(root, name, suffix)));
+        }
+        paths.push(self.settings().user_config_path(name));
+        paths
+    }
+
+    /// What removing the lapp `name` is about: the lapp of the registry, or what a failed removal
+    /// has left of one.
+    pub fn removal_info(&self, name: &str, front_root: &Path) -> LappResult<RemovalInfo> {
+        Self::check_removable(name)?;
+        let default_data_dir = self.settings().data_root.join(name);
+        let has_default_data = has_entries(&default_data_dir);
+
+        let lapps = self.guard();
+        let Some(lapp) = lapps.lapp(name) else {
+            return if self.lapp_paths(name, front_root).iter().any(|path| path.exists()) {
+                Ok(RemovalInfo {
+                    name: name.into(),
+                    title: name.into(),
+                    id: None,
+                    default_data_dir,
+                    has_default_data,
+                    external_data_dir: None,
+                    has_external_data: false,
+                })
+            } else {
+                Err(LappError::NotFound(name.into()))
+            };
+        };
+
+        let info = lapp.info(name);
+        // Outside of the default directory: absolute, or relative through `..` — by where the paths
+        // lead, not by how they are written.
+        let data_dir = resolved(&info.user_settings.data_dir(&self.settings().data_root, name));
+        let external_data_dir = (!data_dir.starts_with(resolved(&default_data_dir))).then_some(data_dir);
+
+        Ok(RemovalInfo {
+            title: info.title().to_owned(),
+            id: info.installed().id().map(Into::into),
+            name: name.into(),
+            default_data_dir,
+            has_default_data,
+            has_external_data: external_data_dir.as_deref().is_some_and(has_entries),
+            external_data_dir,
+        })
+    }
+
+    /// Removes the lapp `name`: out of the registry — its backend stops, waiting for a call in
+    /// progress — then its back and front directories with the leftovers of its installations, then
+    /// the decisions of the user about it, so that the next lapp of the name inherits nothing.
+    ///
+    /// The data in its default data directory is removed only with `remove_data`; a data directory
+    /// outside of the default one is never touched. A name that is not in the registry is removed
+    /// too, if a failed removal has left something of it.
+    pub fn remove_lapp(&self, name: &str, remove_data: bool, front_root: &Path) -> LappResult<RemovedData> {
+        let info = self.removal_info(name, front_root)?;
+        self.guard().unregister(name);
+
+        for path in self.lapp_paths(name, front_root) {
+            let removed = if path.is_dir() {
+                remove_dir(&path)
+            } else {
+                fs::remove_file(&path)
+            };
+
+            if let Err(err) = removed
+                && err.kind() != io::ErrorKind::NotFound
+            {
+                return Err(LappError::Remove(format!("'{}' is left: {err}", path.display())));
+            }
+        }
+
+        let data_dir = info.default_data_dir;
+        let data_error = |err| LappError::Remove(format!("the data in '{}' is left: {err}", data_dir.display()));
+
+        Ok(match (info.has_default_data, remove_data) {
+            (true, true) => {
+                remove_dir(&data_dir).map_err(data_error)?;
+                RemovedData::Removed
+            },
+            (true, false) => RemovedData::Kept(data_dir),
+            // An empty directory is not data.
+            (false, _) => {
+                if data_dir.is_dir() {
+                    fs::remove_dir(&data_dir).map_err(data_error)?;
+                }
+                RemovedData::None
+            },
+        })
+    }
+}
+
 /// The back and front directories of the lapps installed from archives — those with `[install]` in
 /// their user decisions in `config_root`. They belong to the user: the unpacking of the package
 /// data leaves them alone, else a package update would roll such a lapp back to the packaged one.
@@ -225,19 +365,20 @@ pub fn installed_lapp_dirs(config_root: &Path, back_root: &Path, front_root: &Pa
     dirs
 }
 
-fn remove_dir(path: &Path) -> std::io::Result<()> {
+fn remove_dir(path: &Path) -> io::Result<()> {
     match fs::remove_dir_all(path) {
-        Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(err),
+        Err(err) if err.kind() != io::ErrorKind::NotFound => Err(err),
         _ => Ok(()),
     }
 }
 
 /// Puts `.<name>.new` of `root` in the place of `<name>`, which becomes `.<name>.prev`.
-fn switch(root: &Path, name: &str) -> std::io::Result<()> {
+fn switch(root: &Path, name: &str) -> io::Result<()> {
     let (current, new, prev) = (root.join(name), dir(root, name, "new"), dir(root, name, "prev"));
     if !new.exists() {
         return Ok(());
     }
+
     if current.exists() {
         remove_dir(&prev)?;
         fs::rename(&current, &prev)?;

@@ -124,7 +124,7 @@ impl FsStoredAssets {
     }
 }
 
-fn status(status: StatusCode) -> Response<Vec<u8>> {
+pub fn status(status: StatusCode) -> Response<Vec<u8>> {
     Response::builder()
         .status(status)
         .body(Vec::new())

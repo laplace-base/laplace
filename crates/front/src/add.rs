@@ -139,7 +139,7 @@ async fn chosen_file() -> Result<Option<(String, Vec<u8>)>, String> {
 }
 
 /// Tells the list of the lapps to load anew.
-fn refresh_lapps() {
+pub fn refresh_lapps() {
     if let (Some(body), Ok(event)) = (dom::existing::document().body(), Event::new("refresh-lapps")) {
         body.dispatch_event(&event).ok();
     }
