@@ -8,6 +8,7 @@ use tauri::Manager as _;
 use crate::assets::{FsStoredAssets, NoAssets};
 use crate::lang::Lang;
 use crate::lapps::manager::LappsGuard;
+use crate::lapps::webdata;
 pub use crate::lapps::{Lapp, LappError, LappResult, LappState, LappsManager};
 
 #[cfg(target_os = "android")]
@@ -35,6 +36,9 @@ pub struct State {
     /// back, nor registered twice: the one of a removed lapp stays and serves the next lapp of the
     /// name.
     pub schemes: HashSet<String>,
+    /// The cleanings of the origins of the lapps that are gone, by their names: where the cleaning
+    /// window of a name reports to.
+    pub cleanings: Mutex<std::collections::HashMap<String, std::sync::mpsc::Sender<Vec<String>>>>,
 }
 
 pub struct PendingLar {
@@ -44,13 +48,22 @@ pub struct PendingLar {
 
 impl State {
     pub fn new(lang: Lang, lapps: LappsManager, assets: Arc<FsStoredAssets>) -> Self {
-        let schemes = lapps.guard().names().chain([MAIN_NAME]).map(str::to_owned).collect();
+        // The leftovers too: their origins are cleaned through their schemes.
+        let schemes = lapps
+            .guard()
+            .names()
+            .chain([MAIN_NAME])
+            .map(str::to_owned)
+            .chain(lapps.web_data_leftovers())
+            .collect();
+
         Self {
             lang,
             lapps,
             assets,
             pending_lar: Default::default(),
             schemes,
+            cleanings: Default::default(),
         }
     }
 
@@ -75,29 +88,71 @@ impl State {
             None => None,
         }
     }
+
+    /// The response of the scheme of the lapp `lapp_name` to a request of the window
+    /// `webview_label`: the frontend of a lapp of the registry or of the launcher to its own
+    /// window; the cleaning page to the cleaning window of a name that is no lapp — a removed one,
+    /// whose scheme is still registered; nothing to anything else.
+    pub fn asset_response(
+        &self,
+        lapp_name: &str,
+        webview_label: &str,
+        request: &tauri::http::Request<Vec<u8>>,
+    ) -> tauri::http::Response<Vec<u8>> {
+        let path = request.uri().path();
+
+        if let Some(csp) = self.window_csp(lapp_name) {
+            if webview_label == lapp_name {
+                if path == webdata::SCRIPT_PATH {
+                    return webdata::script(&csp);
+                }
+
+                // The window of a lapp whose decisions say so starts with the cleaning page, once:
+                // a lapp put in place without decisions, or installed with that choice. The page
+                // clears what a window has kept at the origin and goes on to the start page.
+                if path == assets::START_PAGE
+                    && self
+                        .lapps()
+                        .lapp(lapp_name)
+                        .is_some_and(|lapp| lapp.take_clean_web_data())
+                {
+                    log::info!("The window of lapp '{lapp_name}' clears the data of its origin first");
+                    return webdata::page(&csp, true);
+                }
+            }
+            return self.assets.respond(lapp_name, webview_label, request, &csp);
+        }
+
+        if webdata::cleaned_name(webview_label) == Some(lapp_name) {
+            let csp = csp::policy(lapp_name, &Default::default(), &EffectiveHosts::default());
+            return match path {
+                assets::START_PAGE => webdata::page(&csp, false),
+                webdata::SCRIPT_PATH => webdata::script(&csp),
+                _ => assets::status(tauri::http::StatusCode::NOT_FOUND),
+            };
+        }
+
+        log::warn!("Lapp '{lapp_name}' is not registered: its scheme serves nothing to '{webview_label}'");
+        assets::status(tauri::http::StatusCode::FORBIDDEN)
+    }
 }
 
 /// Answers a request of the scheme of the lapp `lapp_name` off the main thread.
 fn respond_asset<R: tauri::Runtime>(
     lapp_name: &str,
-    assets: &Arc<FsStoredAssets>,
     ctx: tauri::UriSchemeContext<'_, R>,
     request: tauri::http::Request<Vec<u8>>,
     responder: tauri::UriSchemeResponder,
 ) {
-    let (lapp_name, assets) = (lapp_name.to_owned(), assets.clone());
+    let lapp_name = lapp_name.to_owned();
     let webview_label = ctx.webview_label().to_owned();
     let app = ctx.app_handle().clone();
 
     tauri::async_runtime::spawn_blocking(move || {
-        let response = match app.state::<State>().window_csp(&lapp_name) {
-            Some(csp) => assets.respond(&lapp_name, &webview_label, &request, &csp),
-            None => {
-                log::warn!("Lapp '{lapp_name}' is not registered: its scheme serves nothing");
-                assets::status(tauri::http::StatusCode::FORBIDDEN)
-            },
-        };
-        responder.respond(response)
+        responder.respond(
+            app.state::<State>()
+                .asset_response(&lapp_name, &webview_label, &request),
+        )
     });
 }
 
@@ -111,7 +166,6 @@ pub fn register_lapp_scheme(app: &tauri::AppHandle, lapp_name: &str) -> tauri::R
         return Ok(());
     }
 
-    let assets = state.assets.clone();
     let scheme = assets::lapp_scheme(lapp_name);
     let lapp_name = lapp_name.to_owned();
     // A plugin name is static; the plugins of the lapps installed in a run are few.
@@ -120,7 +174,7 @@ pub fn register_lapp_scheme(app: &tauri::AppHandle, lapp_name: &str) -> tauri::R
     app.plugin(
         tauri::plugin::Builder::<tauri::Wry>::new(plugin_name)
             .register_asynchronous_uri_scheme_protocol(scheme, move |ctx, request, responder| {
-                respond_asset(&lapp_name, &assets, ctx, request, responder)
+                respond_asset(&lapp_name, ctx, request, responder)
             })
             .build(),
     )
@@ -191,21 +245,21 @@ fn start(lang: Lang, lapps: LappsManager, assets: FsStoredAssets) {
     let assets = Arc::new(assets);
     let mut builder = tauri::Builder::default();
 
+    let state = State::new(lang, lapps, assets);
     {
-        let lapps_guard = lapps.guard();
-        for lapp_name in lapps_guard.names().chain([MAIN_NAME]) {
+        // The lapps, the launcher and the names whose origins are still to be cleaned.
+        for lapp_name in state.schemes.pin().iter() {
             let lapp_name = lapp_name.to_owned();
-            let assets = assets.clone();
 
             builder = builder.register_asynchronous_uri_scheme_protocol(
                 assets::lapp_scheme(&lapp_name),
-                move |ctx, request, responder| respond_asset(&lapp_name, &assets, ctx, request, responder),
+                move |ctx, request, responder| respond_asset(&lapp_name, ctx, request, responder),
             );
         }
     }
 
     builder
-        .manage(State::new(lang, lapps, assets))
+        .manage(state)
         .invoke_handler(tauri::generate_handler![
             api::laplace::get_lang,
             api::laplace::set_lang,
@@ -217,6 +271,9 @@ fn start(lang: Lang, lapps: LappsManager, assets: FsStoredAssets) {
             api::laplace::install_lar,
             api::laplace::removal_info,
             api::laplace::remove_lapp,
+            api::laplace::web_data_leftovers,
+            api::laplace::clean_web_data,
+            api::laplace::web_data_cleaned,
             api::http::handle_http,
             api::http::request_lapp,
             api::channel::subscribe,

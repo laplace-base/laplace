@@ -48,6 +48,11 @@ pub async fn route(path: &str, params: &HashMap<String, String>) -> Option<Strin
     let action = path.strip_prefix("/lapps")?;
     let error = match action.trim_start_matches('/').split_once('/') {
         None => None,
+        // The list anew: the cleaned name is gone from the leftovers, a failure is shown above.
+        Some((name, "clean")) => api::clean_web_data(name)
+            .await
+            .err()
+            .map(|err| t!("lapps.clean_failed", name = name, error = err).into_owned()),
         Some((name, "update")) => return Some(update(name, params).await),
         Some((name, "stop")) => return Some(stop(name).await),
         // The row does not change: the backend starts on the first request of the window, and the
@@ -76,12 +81,16 @@ pub async fn route(path: &str, params: &HashMap<String, String>) -> Option<Strin
         log::error!("{error}");
     }
 
+    let leftovers = api::web_data_leftovers().await.unwrap_or_else(|err| {
+        log::error!("Failed to get the window data leftovers: {err}");
+        Vec::new()
+    });
     let html = match api::get_lapps().await {
-        Ok(lapps) => list(&lapps, error.as_deref()).render().into_inner(),
+        Ok(lapps) => list(&lapps, &leftovers, error.as_deref()).render().into_inner(),
         Err(err) => {
             let error = t!("lapps.list_failed", error = err).into_owned();
             log::error!("{error}");
-            list(&[], Some(&error)).render().into_inner()
+            list(&[], &leftovers, Some(&error)).render().into_inner()
         },
     };
     Some(html)
@@ -235,7 +244,34 @@ async fn row(
     }
 }
 
-fn list<'a>(lapps: &'a [LappInfo], error: Option<&'a str>) -> impl Renderable + 'a {
+/// The names of the lapps that are gone but whose windows may have left data, each with a button
+/// that cleans it.
+fn leftovers(names: &[String]) -> impl Renderable + '_ {
+    rsx! {
+        @if !names.is_empty() {
+            <div class=(STACK, " ", GAP_XS, " lapp")>
+                <strong>(t!("lapps.leftovers"))</strong>
+                <span class="lapp-identity">(t!("lapps.leftovers_note"))</span>
+                @for name in names {
+                    <div class=(SPLIT, " ", GAP_S)>
+                        <span>(name)</span>
+                        <Button
+                            class=SIZE_SMALL
+                            appearance=Outlined
+                            hx_post=(format!("/lapps/{name}/clean"))
+                            hx_target=LIST_SELECTOR
+                            hx_swap="innerHTML"
+                        >
+                            (t!("lapps.clean"))
+                        </Button>
+                    </div>
+                }
+            </div>
+        }
+    }
+}
+
+fn list<'a>(lapps: &'a [LappInfo], leftover_names: &'a [String], error: Option<&'a str>) -> impl Renderable + 'a {
     rsx! {
         <div class=SPLIT>
             <h2 class=HEADING_M>(t!("lapps.title"))</h2>
@@ -253,6 +289,7 @@ fn list<'a>(lapps: &'a [LappInfo], error: Option<&'a str>) -> impl Renderable + 
         @for lapp in lapps {
             (item(lapp, false, None))
         }
+        (leftovers(leftover_names))
     }
 }
 

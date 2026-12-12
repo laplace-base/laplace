@@ -110,19 +110,22 @@ impl LappsManager {
             publisher_fingerprint: checked.lar.verify()?.map(fingerprint),
             required: checked.manifest.required.clone(),
             new_name: self.free_name(&checked.proposed_name),
+            web_data_leftovers: self.web_data_leftovers(),
             digest: hex(&checked.lar.digest()),
             options: checked.options,
         })
     }
 
     /// Installs the archive `content` — the one inspected, by `digest` — as `action` says, into the
-    /// lapp roots and `front_root`, and registers the lapp. The rules are checked anew.
+    /// lapp roots and `front_root`, and registers the lapp. The rules are checked anew. With
+    /// `clean_web_data`, the first page of the window of a new lapp clears the data of its origin.
     pub fn install_lar(
         &self,
         content: &[u8],
         file_name: &str,
         digest: &str,
         action: &InstallAction,
+        clean_web_data: bool,
         front_root: &Path,
     ) -> LappResult<LappInfo> {
         let checked = self.check_lar(content, file_name)?;
@@ -173,7 +176,13 @@ impl LappsManager {
         let config_path = self.settings().user_config_path(name);
         let mut user_settings = match lapps.lapp(name) {
             Some(lapp) if is_update => lapp.user_settings_read().clone(),
-            _ => LappUserSettings::new(&checked.manifest),
+            _ => {
+                // The window of a new lapp clears the data of its origin on its first page only if
+                // the user has said so.
+                let mut user_settings = LappUserSettings::new(&checked.manifest);
+                user_settings.application.clean_web_data = clean_web_data;
+                user_settings
+            },
         };
         user_settings.install = Some(InstallSettings {
             id: checked.manifest.application.id.clone(),
@@ -197,7 +206,9 @@ impl LappsManager {
                 error,
             })?;
 
-        Ok(lapps.register(name)?.info(name))
+        let info = lapps.register(name)?.info(name);
+        self.remember_web_data();
+        Ok(info)
     }
 }
 

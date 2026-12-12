@@ -22,6 +22,7 @@ use crate::wasi::{InstanceContext, WasiStates};
 pub mod error;
 pub mod install;
 pub mod manager;
+pub mod webdata;
 
 /// The export every backend has (`wit/handler.wit`). The version is part of the export name, and
 /// there is no semver matching of exports: a backend built for another version is not linked.
@@ -210,6 +211,25 @@ impl Lapp {
                 self.user_config_path.display()
             );
         }
+    }
+
+    /// Whether the page the window of the lapp loads now is to clear what is kept at its origin:
+    /// true once, the decision is unset and saved.
+    pub fn take_clean_web_data(&self) -> bool {
+        if !self.user_settings_read().application.clean_web_data {
+            return false;
+        }
+
+        let mut user_settings = self.user_settings_write();
+        user_settings.application.clean_web_data = false;
+        if let Err(err) = user_settings.save(&self.user_config_path) {
+            log::warn!(
+                "Failed to save the decisions of lapp '{}' to '{}': {err}",
+                self.manifest_settings.lapp_name,
+                self.user_config_path.display()
+            );
+        }
+        true
     }
 
     fn is_startup_active(&self) -> bool {

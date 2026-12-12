@@ -175,6 +175,7 @@ impl LappsManager {
             }
             log::info!("Registered {} lapps", lapps.len());
         }
+        manager.remember_web_data();
 
         manager
     }

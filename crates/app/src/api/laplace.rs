@@ -1,6 +1,7 @@
 use std::fmt::Display;
 
 use laplace_settings::lapp::access::{FrontPermission, Permission};
+use laplace_settings::lapp::install::{Removed, WebDataCleaning};
 use laplace_settings::lapp::update::UpdateQuery;
 use laplace_settings::lapp::{self, LappInfo, LappSide};
 use tauri::webview::{DownloadEvent, NewWindowResponse, PageLoadEvent};
@@ -9,8 +10,8 @@ use tauri::{AppHandle, Manager as _, WebviewUrl, WebviewWindow, WebviewWindowBui
 #[cfg(target_os = "android")]
 use crate::android;
 use crate::assets::{is_navigation_allowed, lapp_url};
-use crate::lapps::install::{InstallAction, LarInspection, RemovalInfo, RemovedData};
-use crate::lapps::{LappError, LappResult};
+use crate::lapps::install::{InstallAction, LarInspection, RemovalInfo};
+use crate::lapps::{LappError, LappResult, webdata};
 use crate::{PendingLar, State};
 
 #[tauri::command]
@@ -138,8 +139,26 @@ pub async fn install_lar(
     webview_window: WebviewWindow,
     digest: String,
     action: InstallAction,
+    clean_web_data: bool,
 ) -> Result<LappInfo, String> {
     require_launcher(webview_window.label(), "install_lar").map_err(reject)?;
+
+    // A new lapp gets what a window has left at the origin of its name. With `clean_web_data` the
+    // origin is cleaned first, whether the name is a known leftover or not — the list of those can
+    // be wrong — and the lapp is not installed if it cannot be. A name that is taken or cannot name
+    // a lapp is left to the installation to refuse.
+    if let InstallAction::New(name) = &action
+        && clean_web_data
+        && lapp::is_valid_name(name)
+        && !lapp::is_reserved(name)
+        && app.state::<State>().lapps().lapp(name).is_none()
+    {
+        clean_origin(&app, name).await.map_err(|err| {
+            reject(format!(
+                "The window data at the origin of '{name}' is not cleaned: {err}"
+            ))
+        })?;
+    }
     let handle = app.clone();
     let install_action = action.clone();
     let info = tauri::async_runtime::spawn_blocking(move || {
@@ -151,6 +170,7 @@ pub async fn install_lar(
             &pending.file_name,
             &digest,
             &install_action,
+            clean_web_data,
             state.assets.root(),
         )
     })
@@ -184,15 +204,16 @@ pub fn removal_info(
 }
 
 /// Removes the lapp `name`, closing its window; its data only with `remove_data`, and only that of
-/// its default data directory. Runs off the main thread: it waits for a call in progress to stop
-/// the backend.
+/// its default data directory; what its window kept at its origin only with `clean_web_data`. Runs
+/// off the main thread: it waits for a call in progress to stop the backend.
 #[tauri::command]
 pub async fn remove_lapp(
     app: AppHandle,
     webview_window: WebviewWindow,
     name: String,
     remove_data: bool,
-) -> Result<RemovedData, String> {
+    clean_web_data: bool,
+) -> Result<Removed, String> {
     require_launcher(webview_window.label(), "remove_lapp").map_err(reject)?;
 
     if let Some(window) = app.get_webview_window(&name) {
@@ -201,13 +222,123 @@ pub async fn remove_lapp(
             .unwrap_or_else(|err| log::warn!("Failed to close the window of lapp '{name}': {err}"));
     }
 
-    tauri::async_runtime::spawn_blocking(move || {
-        let state = app.state::<State>();
-        state.lapps.remove_lapp(&name, remove_data, state.assets.root())
+    let handle = app.clone();
+    let lapp_name = name.clone();
+    let data = tauri::async_runtime::spawn_blocking(move || {
+        let state = handle.state::<State>();
+        state.lapps.remove_lapp(&lapp_name, remove_data, state.assets.root())
     })
     .await
     .map_err(|err| reject(format!("The lapp removal task has failed: {err}")))?
-    .map_err(reject)
+    .map_err(reject)?;
+
+    let web_data = if clean_web_data {
+        match clean_origin(&app, &name).await {
+            Ok(()) => WebDataCleaning::Cleaned,
+            Err(err) => {
+                log::error!("The window data of lapp '{name}' is not cleaned: {err}");
+                WebDataCleaning::Failed(err)
+            },
+        }
+    } else {
+        WebDataCleaning::Skipped
+    };
+    Ok(Removed { data, web_data })
+}
+
+/// How long the cleaning page has to clear the storages of its origin.
+const CLEAN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// Cleans what the window of the removed lapp `name` kept at its origin: a hidden window at that
+/// origin gets the cleaning page from the host, which clears the storages and reports with
+/// `web_data_cleaned`. The name is forgotten as a leftover only if everything is cleared.
+async fn clean_origin(app: &AppHandle, name: &str) -> Result<(), String> {
+    let state = app.state::<State>();
+    if !lapp::is_valid_name(name) || lapp::is_reserved(name) || state.lapps().lapp(name).is_some() {
+        return Err(format!("'{name}' is not a removed lapp"));
+    }
+    // The scheme of a lapp removed by hand while the platform ran is not there yet.
+    crate::register_lapp_scheme(app, name).map_err(|err| err.to_string())?;
+
+    let (sender, receiver) = std::sync::mpsc::channel();
+    state
+        .cleanings
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .insert(name.to_owned(), sender);
+
+    let label = webdata::clean_label(name);
+    if let Some(window) = app.get_webview_window(&label) {
+        window.destroy().ok();
+    }
+    let builder = WebviewWindowBuilder::new(app, &label, WebviewUrl::CustomProtocol(lapp_url(name))).title("Laplace");
+    #[cfg(not(target_os = "android"))]
+    let builder = builder.visible(false);
+    #[cfg(target_os = "android")]
+    let builder = builder.activity_name(android::LAPP_ACTIVITY);
+    let window = builder.build().map_err(|err| err.to_string())?;
+
+    let reported = tauri::async_runtime::spawn_blocking(move || receiver.recv_timeout(CLEAN_TIMEOUT))
+        .await
+        .map_err(|err| err.to_string())?;
+    window.destroy().ok();
+    state
+        .cleanings
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .remove(name);
+
+    match reported {
+        Ok(errors) if errors.is_empty() => {
+            state.lapps.forget_web_data(name);
+            Ok(())
+        },
+        Ok(errors) => Err(errors.join("; ")),
+        Err(_) => Err("the cleaning page has not reported".into()),
+    }
+}
+
+/// The report of the cleaning page of the calling window: what it has failed to clear. Of a
+/// cleaning window it goes to the cleaning that waits for it; of the window of a lapp, which starts
+/// with the page once, it is only logged — the page goes on to the lapp either way.
+#[tauri::command]
+pub fn web_data_cleaned(webview_window: WebviewWindow, state: tauri::State<State>, errors: Vec<String>) {
+    let label = webview_window.label();
+    let Some(name) = webdata::cleaned_name(label) else {
+        if errors.is_empty() {
+            log::info!("The window of lapp '{label}' has cleared the data of its origin");
+        } else {
+            log::error!(
+                "The window of lapp '{label}' has not cleared the data of its origin: {}",
+                errors.join("; ")
+            );
+        }
+        return;
+    };
+
+    let sender = state
+        .cleanings
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .remove(name);
+    match sender {
+        Some(sender) => drop(sender.send(errors)),
+        None => log::warn!("Window '{label}' reports a cleaning nobody has asked for"),
+    }
+}
+
+/// The names of the lapps that are gone but whose windows may have left data at their origins.
+#[tauri::command]
+pub fn web_data_leftovers(webview_window: WebviewWindow, state: tauri::State<State>) -> Result<Vec<String>, String> {
+    require_launcher(webview_window.label(), "web_data_leftovers").map_err(reject)?;
+    Ok(state.lapps.web_data_leftovers())
+}
+
+/// Cleans what the window of the removed lapp `name` kept at its origin.
+#[tauri::command]
+pub async fn clean_web_data(app: AppHandle, webview_window: WebviewWindow, name: String) -> Result<(), String> {
+    require_launcher(webview_window.label(), "clean_web_data").map_err(reject)?;
+    clean_origin(&app, &name).await.map_err(reject)
 }
 
 /// Runs off the main thread: it waits for a call in progress to stop the backend.
@@ -333,6 +464,9 @@ mod tests {
         assert!(require_launcher("echo", "install_lar").is_err());
         assert!(require_launcher("echo", "removal_info").is_err());
         assert!(require_launcher("echo", "remove_lapp").is_err());
+        assert!(require_launcher("echo", "web_data_leftovers").is_err());
+        assert!(require_launcher("echo", "clean_web_data").is_err());
+        assert!(require_launcher("clean:echo", "clean_web_data").is_err());
         let err = require_launcher("echo", "update_lapp").unwrap_err();
         assert!(matches!(
             &err,

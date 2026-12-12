@@ -59,6 +59,7 @@ pub fn query(name: &str, params: &HashMap<String, String>) -> Result<UpdateQuery
     Ok(match param("field") {
         "enabled" => query.enabled(checked),
         "autoload" => query.autoload(checked),
+        "clean_web_data" => query.clean_web_data(checked),
         "permission" => {
             let permission: Permission = match side()? {
                 LappSide::Front => param("name")
@@ -178,6 +179,16 @@ fn section(lapp: &LappInfo) -> impl Renderable + '_ {
                     (t!("settings.autoload"))
                 </Checkbox>
             </div>
+            // Unset by the host once the window has started with the cleaning.
+            <Checkbox
+                name="value"
+                value="true"
+                checked=(user.application.clean_web_data)
+                hint=(t!("settings.clean_web_data_hint"))
+                attrs=(control!(path, target, r#"{"field":"clean_web_data"}"#))
+            >
+                (t!("settings.clean_web_data"))
+            </Checkbox>
             @if !required.permissions.front.is_empty() {
                 <CheckboxGroup bare=true>
                     <legend class=LABEL><strong>(t!("settings.front_permissions"))</strong></legend>

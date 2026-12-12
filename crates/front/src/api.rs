@@ -1,7 +1,7 @@
 use laplace_front_api::http::Error;
 use laplace_front_api::{invoke_without_args, try_invoke, try_invoke_with_options};
 use laplace_settings::lapp::LappInfo;
-use laplace_settings::lapp::install::{InstallAction, LarInspection, RemovalInfo, RemovedData};
+use laplace_settings::lapp::install::{InstallAction, LarInspection, RemovalInfo, Removed};
 use laplace_settings::lapp::update::UpdateQuery;
 use serde::Serialize;
 use wasm_bindgen::JsValue;
@@ -37,14 +37,22 @@ pub async fn inspect_lar(file_name: &str, content: &[u8]) -> Result<LarInspectio
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct InstallArgs<'a> {
     digest: &'a str,
     action: &'a InstallAction,
+    clean_web_data: bool,
 }
 
 /// Installs the archive inspected last, if it is the one with `digest`; the lapp as it is after.
-pub async fn install_lar(digest: &str, action: &InstallAction) -> Result<LappInfo, Error> {
-    let args = serde_wasm_bindgen::to_value(&InstallArgs { digest, action })?;
+/// With `clean_web_data`, what the window of a removed lapp of the new name has left is cleaned
+/// first.
+pub async fn install_lar(digest: &str, action: &InstallAction, clean_web_data: bool) -> Result<LappInfo, Error> {
+    let args = serde_wasm_bindgen::to_value(&InstallArgs {
+        digest,
+        action,
+        clean_web_data,
+    })?;
     Ok(serde_wasm_bindgen::from_value(try_invoke("install_lar", args).await?)?)
 }
 
@@ -64,13 +72,30 @@ pub async fn removal_info(name: &str) -> Result<RemovalInfo, Error> {
 struct RemoveArgs<'a> {
     name: &'a str,
     remove_data: bool,
+    clean_web_data: bool,
 }
 
-/// Removes the lapp `name`, and the data of its default data directory with `remove_data`; what has
-/// become of that data.
-pub async fn remove_lapp(name: &str, remove_data: bool) -> Result<RemovedData, Error> {
-    let args = serde_wasm_bindgen::to_value(&RemoveArgs { name, remove_data })?;
+/// Removes the lapp `name`: the data of its default data directory with `remove_data`, what its
+/// window kept at its origin with `clean_web_data`; what has become of both.
+pub async fn remove_lapp(name: &str, remove_data: bool, clean_web_data: bool) -> Result<Removed, Error> {
+    let args = serde_wasm_bindgen::to_value(&RemoveArgs {
+        name,
+        remove_data,
+        clean_web_data,
+    })?;
     Ok(serde_wasm_bindgen::from_value(try_invoke("remove_lapp", args).await?)?)
+}
+
+/// The names of the lapps that are gone but whose windows may have left data at their origins.
+pub async fn web_data_leftovers() -> Result<Vec<String>, Error> {
+    let names = try_invoke("web_data_leftovers", JsValue::UNDEFINED).await?;
+    Ok(serde_wasm_bindgen::from_value(names)?)
+}
+
+/// Cleans what the window of the removed lapp `name` kept at its origin.
+pub async fn clean_web_data(name: &str) -> Result<(), Error> {
+    try_invoke("clean_web_data", serde_wasm_bindgen::to_value(&NameArgs { name })?).await?;
+    Ok(())
 }
 
 /// The registered lapps, without the launcher, by name.

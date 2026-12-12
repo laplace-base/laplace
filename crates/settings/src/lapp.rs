@@ -77,6 +77,11 @@ pub struct ApplicationUserSettings {
     pub access_token: Option<String>,
     /// Data directory of the lapp: absolute, or relative to its default `<data_root>/<name>/`.
     pub data_dir: Option<PathBuf>,
+    /// Whether the first page the window of the lapp loads next clears what a window has kept at
+    /// its origin ; the host unsets it once it has. Set for a lapp without decisions, and by
+    /// the installation if the user says so.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub clean_web_data: bool,
 }
 
 impl Default for ApplicationUserSettings {
@@ -87,6 +92,7 @@ impl Default for ApplicationUserSettings {
             autoload: false,
             access_token: None,
             data_dir: None,
+            clean_web_data: false,
         }
     }
 }
@@ -913,6 +919,9 @@ impl LappUserSettings {
     /// if it requires to, may call its own backend, but has no other permission.
     pub fn new(manifest: &LappManifestSettings) -> Self {
         let mut settings = Self::default();
+        // Nothing is known of a lapp without decisions — it may be a copy put under a name that was
+        // used before — so its window starts on a clean origin.
+        settings.application.clean_web_data = true;
         settings.application.app.title = manifest.application.title.clone();
         settings.application.app.description = manifest.application.description.clone();
         if manifest
@@ -1005,6 +1014,14 @@ impl LappUserSettings {
                 self.set_autoload(autoload);
             } else {
                 query.autoload = None;
+            }
+        }
+
+        if let Some(clean_web_data) = query.clean_web_data {
+            if self.application.clean_web_data != clean_web_data {
+                self.application.clean_web_data = clean_web_data;
+            } else {
+                query.clean_web_data = None;
             }
         }
 

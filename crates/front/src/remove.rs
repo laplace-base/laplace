@@ -7,7 +7,7 @@ use std::fmt;
 
 use hypertext::prelude::{GlobalAttributes, HtmxAttributes, hypertext_elements};
 use hypertext::{Renderable, RenderableExt, rsx};
-use laplace_settings::lapp::install::{RemovalInfo, RemovedData};
+use laplace_settings::lapp::install::{RemovalInfo, RemovedData, WebDataCleaning};
 use rust_i18n::t;
 use wasm_dom as dom;
 use wingy_hypertext::appearance::Appearance::*;
@@ -78,7 +78,13 @@ pub async fn route(path: &str, params: &HashMap<String, String>) -> Option<Strin
     }
 
     let name = path.strip_prefix("/remove/")?;
-    let result = api::remove_lapp(name, params.contains_key("remove_data")).await;
+    let result = api::remove_lapp(
+        name,
+        params.contains_key("remove_data"),
+        params.contains_key("clean_web_data"),
+    )
+    .await;
+
     if let Some(dialog) = dialog() {
         close_dialog(dialog.clone(), dialog);
     }
@@ -86,13 +92,26 @@ pub async fn route(path: &str, params: &HashMap<String, String>) -> Option<Strin
     refresh_lapps();
 
     Some(match result {
-        Ok(data) => {
-            let message = match data {
+        Ok(removed) => {
+            let message = match removed.data {
                 RemovedData::None => t!("remove.done", name = name),
                 RemovedData::Removed => t!("remove.done_with_data", name = name),
                 RemovedData::Kept(path) => t!("remove.done_data_kept", name = name, path = path.display()),
             };
-            launcher_message(rsx! { <Callout variant=Success>(message)</Callout> })
+            // The window data that stays is listed under the lapps, to be cleaned later.
+            let web_data = match removed.web_data {
+                WebDataCleaning::Cleaned => None,
+                WebDataCleaning::Skipped => Some((Neutral, t!("remove.web_data_kept", name = name))),
+                WebDataCleaning::Failed(error) => {
+                    Some((Warning, t!("remove.web_data_failed", name = name, error = error)))
+                },
+            };
+            launcher_message(rsx! {
+                <Callout variant=Success>(message)</Callout>
+                @if let Some((variant, text)) = &web_data {
+                    <Callout variant=(*variant)>(text)</Callout>
+                }
+            })
         },
         Err(err) => failure(name, err),
     })
@@ -126,6 +145,11 @@ fn confirmation(info: &RemovalInfo) -> impl Renderable + '_ {
             @if let Some(external) = &external {
                 <Callout variant=Neutral>(t!("remove.external_data", path = external))</Callout>
             }
+            // What the window of the lapp kept in the web storage: cleaned unless the user says no.
+            <div class=(STACK, " ", GAP_XS)>
+                <Checkbox name="clean_web_data" value="true" checked=true>(t!("remove.clean_web_data"))</Checkbox>
+                <span class="lapp-identity">(t!("remove.clean_web_data_note"))</span>
+            </div>
             <div class=(CLUSTER, " ", GAP_XS)>
                 <Button variant=Danger>(t!("remove.confirm"))</Button>
                 <Button appearance=Plain attrs=(attrs!("type" = &"button", "data-dialog" = &"close"))>

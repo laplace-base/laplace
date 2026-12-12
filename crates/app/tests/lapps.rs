@@ -1292,7 +1292,14 @@ mod install {
         let inspection = state.lapps.inspect_lar(&content, file_name)?;
         state
             .lapps
-            .install_lar(&content, file_name, &inspection.digest, &action, &fixture.front_root())
+            .install_lar(
+                &content,
+                file_name,
+                &inspection.digest,
+                &action,
+                false,
+                &fixture.front_root(),
+            )
             .map(drop)
     }
 
@@ -1441,6 +1448,7 @@ mod install {
             "echo-0.1.0.lar",
             "00",
             &InstallAction::New("x".into()),
+            false,
             &fixture.front_root(),
         );
         assert!(matches!(result, Err(LappError::Install(_))));
@@ -1496,7 +1504,7 @@ mod install {
             fs::create_dir_all(settings.back_root.join(leftover)).unwrap();
         }
 
-        let info = state.lapps.removal_info("echo", &front_root).unwrap();
+        let info = state.lapps.removal_info("echo", front_root).unwrap();
         assert_eq!(
             (info.title.as_str(), info.id.as_deref()),
             ("Echo", Some("org.test.echo"))
@@ -1504,7 +1512,7 @@ mod install {
         assert!(info.has_default_data && info.external_data_dir.is_none());
 
         assert_eq!(
-            state.lapps.remove_lapp("echo", false, &front_root).unwrap(),
+            state.lapps.remove_lapp("echo", false, front_root).unwrap(),
             RemovedData::Kept(data.clone())
         );
         assert!(state.lapps.guard().lapp("echo").is_none());
@@ -1512,7 +1520,7 @@ mod install {
             get(&state, "echo"),
             Err(HttpError::Lapp(LappError::NotFound(_)))
         ));
-        for root in [&settings.back_root, &front_root] {
+        for root in [settings.back_root.as_path(), front_root] {
             let left: Vec<_> = fs::read_dir(root)
                 .unwrap()
                 .flatten()
@@ -1544,12 +1552,12 @@ mod install {
 
         // Now with the data.
         assert_eq!(
-            state.lapps.remove_lapp("echo", true, &front_root).unwrap(),
+            state.lapps.remove_lapp("echo", true, front_root).unwrap(),
             RemovedData::Removed
         );
         assert!(!data.exists());
         assert!(matches!(
-            state.lapps.remove_lapp("echo", true, &front_root),
+            state.lapps.remove_lapp("echo", true, front_root),
             Err(LappError::NotFound(_))
         ));
     }
@@ -1680,6 +1688,197 @@ mod install {
         );
         assert!(!fixture.settings().back_root.join("echo").exists() && !front.join("echo").exists());
         assert!(!fixture.settings().user_config_path("echo").exists());
+    }
+
+    #[test]
+    fn window_data_of_the_lapps_that_are_gone_is_a_leftover() {
+        let (fixture, state) = installed_echo("webdata", "");
+        let front = fixture.front_root();
+        let launcher_config = fixture.settings().user_config_path("laplace");
+        fs::write(
+            &launcher_config,
+            format!("lang = \"ru\"\n{}", fs::read_to_string(&launcher_config).unwrap()),
+        )
+        .unwrap();
+
+        // A lapp of the registry is remembered, and is no leftover.
+        assert!(fs::read_to_string(&launcher_config).unwrap().contains("echo"));
+        assert!(state.lapps.web_data_leftovers().is_empty());
+        state.lapps.forget_web_data("echo");
+        assert!(fs::read_to_string(&launcher_config).unwrap().contains("echo"));
+
+        // Removed in the launcher: a leftover until it is cleaned, offered by the next inspection.
+        state.lapps.remove_lapp("echo", false, &front).unwrap();
+        assert_eq!(state.lapps.web_data_leftovers(), ["echo"]);
+        let path = fixture.root.join("echo-0.1.0.lar");
+        let inspection = state
+            .lapps
+            .inspect_lar(&fs::read(&path).unwrap(), "echo-0.1.0.lar")
+            .unwrap();
+        assert_eq!(inspection.web_data_leftovers, ["echo"]);
+
+        // Installed again under the name without the cleaning: no leftover while it is there.
+        install(&fixture, &state, &path, InstallAction::New("echo".into())).unwrap();
+        assert!(state.lapps.web_data_leftovers().is_empty());
+
+        // Removed by hand while the platform is closed: found at the next start.
+        drop(state);
+        fs::remove_dir_all(fixture.settings().back_root.join("echo")).unwrap();
+        let state = fixture.state();
+        assert_eq!(state.lapps.web_data_leftovers(), ["echo"]);
+        // Its scheme is registered at startup, for the cleaning.
+        assert!(!state.claim_scheme("echo"));
+
+        state.lapps.forget_web_data("echo");
+        assert!(state.lapps.web_data_leftovers().is_empty());
+        let config = fs::read_to_string(&launcher_config).unwrap();
+        assert!(config.contains("lang = \"ru\"") && !config.contains("echo"), "{config}");
+    }
+
+    #[test]
+    fn origin_of_a_lapp_that_is_gone_serves_the_cleaning_page_only() {
+        use tauri::http::{Request, StatusCode};
+
+        let (fixture, state) = installed_echo("webdata-page", "");
+        let get = |state: &State, window: &str, path: &str| {
+            let request = Request::get(format!("lapp-echo://localhost{path}"))
+                .body(Vec::new())
+                .unwrap();
+            state.asset_response("echo", window, &request)
+        };
+
+        // While the lapp is there, its window gets its frontend, and a cleaning window nothing.
+        assert_eq!(get(&state, "echo", "/index.html").body(), b"one");
+        assert_eq!(get(&state, "clean:echo", "/index.html").status(), StatusCode::FORBIDDEN);
+
+        state.lapps.remove_lapp("echo", false, &fixture.front_root()).unwrap();
+        let page = get(&state, "clean:echo", "/index.html");
+        assert_eq!(page.status(), StatusCode::OK);
+        assert_eq!(page.headers()["Clear-Site-Data"], "\"cache\", \"storage\"");
+        assert!(page.headers().contains_key("Content-Security-Policy"));
+        assert!(String::from_utf8_lossy(page.body()).contains("\"/.laplace/clean.js\""));
+        assert!(
+            String::from_utf8_lossy(get(&state, "clean:echo", "/.laplace/clean.js").body())
+                .contains("web_data_cleaned")
+        );
+        assert_eq!(get(&state, "clean:echo", "/other.js").status(), StatusCode::NOT_FOUND);
+
+        // Neither the window of the lapp that is gone, nor the cleaning window of another name.
+        for window in ["echo", "clean:other", "laplace"] {
+            assert_eq!(
+                get(&state, window, "/index.html").status(),
+                StatusCode::FORBIDDEN,
+                "{window}"
+            );
+        }
+    }
+
+    /// The response of the scheme of `lapp` to its window asking for its start page: the page, and
+    /// whether it tells the window to clear the data of its origin.
+    fn start_page(state: &State, lapp: &str) -> (String, bool) {
+        let request = tauri::http::Request::get(format!("lapp-{lapp}://localhost/index.html"))
+            .body(Vec::new())
+            .unwrap();
+        let response = state.asset_response(lapp, lapp, &request);
+        let body = String::from_utf8_lossy(response.body()).into_owned();
+        // The cleaning page takes the place of the start page: its script cleans and goes on to it.
+        let clears = body.contains("/.laplace/clean.js?then=start");
+        assert_eq!(clears, response.headers().contains_key("clear-site-data"));
+        (if clears { String::new() } else { body }, clears)
+    }
+
+    #[test]
+    fn first_page_clears_the_origin_as_the_decisions_say() {
+        const CLEAN: &str = "[application]\nenabled = true\nclean_web_data = true\n";
+        const KEEP: &str = "[application]\nenabled = true\n";
+
+        // Put in place without decisions, with decisions that say to clean, with ones that do not.
+        let fixture = Fixture::new("first-page")
+            .lapp("copied", MANIFEST, false, None)
+            .lapp("clean", MANIFEST, false, Some(CLEAN))
+            .lapp("keep", MANIFEST, false, Some(KEEP));
+        for name in ["copied", "clean", "keep"] {
+            let front = fixture.front_root().join(name);
+            fs::create_dir_all(&front).unwrap();
+            fs::write(front.join("index.html"), name).unwrap();
+            fs::write(front.join("main.js"), "js").unwrap();
+        }
+        let state = fixture.state();
+
+        for (name, clears) in [("copied", true), ("clean", true), ("keep", false)] {
+            // Another file of the lapp does not use the decision up.
+            let script = tauri::http::Request::get(format!("lapp-{name}://localhost/main.js"))
+                .body(Vec::new())
+                .unwrap();
+            assert_eq!(state.asset_response(name, name, &script).body(), b"js");
+            // The cleaning script is there for the window of the lapp, and for no other window.
+            let clean_script = tauri::http::Request::get(format!("lapp-{name}://localhost/.laplace/clean.js"))
+                .body(Vec::new())
+                .unwrap();
+            let served = state.asset_response(name, name, &clean_script);
+            assert!(String::from_utf8_lossy(served.body()).contains("web_data_cleaned"));
+            assert!(!state.asset_response(name, "other", &clean_script).status().is_success());
+
+            let first = if clears { String::new() } else { name.to_owned() };
+            assert_eq!(start_page(&state, name), (first, clears), "{name}");
+            // Once: the decision is unset and saved.
+            assert_eq!(start_page(&state, name), (name.to_owned(), false), "{name}");
+            let decisions = fs::read_to_string(fixture.settings().user_config_path(name)).unwrap_or_default();
+            assert!(!decisions.contains("clean_web_data"), "{name}: {decisions}");
+        }
+        // Set in the settings of the lapp: the next start cleans, once, and an open settings row
+        // would show it unset after.
+        let (_, applied) = state
+            .lapps
+            .guard()
+            .update_lapp(UpdateQuery::new("keep").clean_web_data(true))
+            .unwrap();
+        assert_eq!(applied.clean_web_data, Some(true));
+        let decisions = fs::read_to_string(fixture.settings().user_config_path("keep")).unwrap();
+        assert!(decisions.contains("clean_web_data = true"), "{decisions}");
+        assert_eq!(start_page(&state, "keep"), (String::new(), true));
+        assert_eq!(start_page(&state, "keep"), ("keep".to_owned(), false));
+
+        // The decisions of the copied lapp are there now, so the next start does not clean again.
+        assert!(fixture.settings().user_config_path("copied").exists());
+        drop(state);
+        assert_eq!(start_page(&fixture.state(), "copied"), ("copied".to_owned(), false));
+    }
+
+    #[test]
+    fn installed_lapp_clears_the_origin_only_if_the_user_has_said_so() {
+        for (clean, test) in [(true, "install-clean"), (false, "install-keep")] {
+            let fixture = Fixture::new(test);
+            fs::create_dir_all(&fixture.settings().back_root).unwrap();
+            let state = fixture.state();
+            let path = lar(&fixture, "echo-0.1.0.lar", ECHO_MANIFEST, "one", None);
+            let content = fs::read(&path).unwrap();
+            let inspection = state.lapps.inspect_lar(&content, "echo-0.1.0.lar").unwrap();
+            let install = |action: InstallAction, clean: bool| {
+                state
+                    .lapps
+                    .install_lar(
+                        &content,
+                        "echo-0.1.0.lar",
+                        &inspection.digest,
+                        &action,
+                        clean,
+                        &fixture.front_root(),
+                    )
+                    .unwrap()
+            };
+
+            install(InstallAction::New("echo".into()), clean);
+            let decisions = fs::read_to_string(fixture.settings().user_config_path("echo")).unwrap();
+            assert_eq!(decisions.contains("clean_web_data = true"), clean, "{decisions}");
+            let first = if clean { String::new() } else { "one".to_owned() };
+            assert_eq!(start_page(&state, "echo"), (first, clean));
+            assert_eq!(start_page(&state, "echo"), ("one".to_owned(), false));
+
+            // An update keeps the data of the window, whatever is asked.
+            install(InstallAction::Update("echo".into()), true);
+            assert_eq!(start_page(&state, "echo"), ("one".to_owned(), false));
+        }
     }
 
     #[test]

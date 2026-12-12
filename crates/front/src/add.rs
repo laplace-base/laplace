@@ -23,6 +23,7 @@ use wingy_hypertext::class::{CLUSTER, GAP_S, GAP_XS, HEADING_S, SIZE_SMALL, SPLI
 use wingy_hypertext::component::badge::Badge;
 use wingy_hypertext::component::button::Button;
 use wingy_hypertext::component::callout::Callout;
+use wingy_hypertext::component::checkbox::Checkbox;
 use wingy_hypertext::component::file_input::FileInput;
 use wingy_hypertext::component::input::Input;
 use wingy_hypertext::htmx::HtmxSetters;
@@ -89,7 +90,7 @@ pub async fn route(path: &str, params: &HashMap<String, String>) -> Option<Strin
                 _ => InstallAction::New(name.clone()),
             };
 
-            match api::install_lar(&param("digest"), &action).await {
+            match api::install_lar(&param("digest"), &action, params.contains_key("clean_web_data")).await {
                 Ok(lapp) => {
                     refresh_lapps();
                     let message = match action {
@@ -279,6 +280,21 @@ fn inspection_view(inspection: &LarInspection) -> impl Renderable + '_ {
             <div class=(SPLIT, " ", GAP_S, " wa-align-items-end")>
                 <Input name="name" value=(inspection.new_name.as_str()) label=(t!("add.name")) required=true />
                 <Button appearance=Outlined>(t!("add.install_new"))</Button>
+            </div>
+            // What a window has left at the origin of the name goes to the new lapp, unless it is
+            // cleaned first. Always offered: the list of the leftovers can be wrong. Marked when it
+            // names any.
+            <div class=(STACK, " ", GAP_XS)>
+                <Checkbox name="clean_web_data" value="true" checked=(!inspection.web_data_leftovers.is_empty())>
+                    (t!("add.clean_web_data"))
+                </Checkbox>
+                <span class="lapp-identity">
+                    @if inspection.web_data_leftovers.is_empty() {
+                        (t!("add.clean_web_data_note"))
+                    } @else {
+                        (t!("add.clean_web_data_leftovers", names = inspection.web_data_leftovers.join(", ")))
+                    }
+                </span>
             </div>
         </form>
     }

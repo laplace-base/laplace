@@ -21,6 +21,9 @@ pub fn lapp_scheme(lapp_name: &str) -> String {
     format!("lapp-{lapp_name}")
 }
 
+/// The path of the start page of a lapp in its origin.
+pub const START_PAGE: &str = "/index.html";
+
 /// The URL of the start page of the lapp `lapp_name`: the origin tells the lapp, the path is within
 /// its frontend.
 pub fn lapp_url(lapp_name: &str) -> Url {

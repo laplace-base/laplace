@@ -21,6 +21,9 @@ pub struct UpdateQuery {
     pub enabled: Option<bool>,
     #[serde(default)]
     pub autoload: Option<bool>,
+    /// Whether the window of the lapp clears what is kept at its origin when it starts next.
+    #[serde(default)]
+    pub clean_web_data: Option<bool>,
     #[serde(default)]
     pub allow_permission: Option<Permission>,
     #[serde(default)]
@@ -46,6 +49,7 @@ impl UpdateQuery {
             lapp_name: _,
             enabled,
             autoload,
+            clean_web_data,
             allow_permission,
             deny_permission,
             allow_http_host,
@@ -54,6 +58,7 @@ impl UpdateQuery {
 
         enabled.is_some()
             || autoload.is_some()
+            || clean_web_data.is_some()
             || allow_permission.is_some()
             || deny_permission.is_some()
             || allow_http_host.is_some()
@@ -91,6 +96,11 @@ impl UpdateQuery {
 
     pub fn autoload(mut self, autoload: impl Into<Option<bool>>) -> Self {
         self.autoload = autoload.into();
+        self
+    }
+
+    pub fn clean_web_data(mut self, clean_web_data: impl Into<Option<bool>>) -> Self {
+        self.clean_web_data = clean_web_data.into();
         self
     }
 

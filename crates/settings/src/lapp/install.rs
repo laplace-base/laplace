@@ -136,6 +136,10 @@ pub struct LarInspection {
     pub options: InstallOptions,
     /// A free name for a new lapp, by the name the archive proposes; empty if it proposes none.
     pub new_name: String,
+    /// The names of the lapps that are gone but whose windows may have left data at their origins:
+    /// a new lapp of such a name would get it, unless it is cleaned first.
+    #[serde(default)]
+    pub web_data_leftovers: Vec<String>,
     /// The digest of the archive.
     pub digest: String,
 }
@@ -175,6 +179,25 @@ pub enum RemovedData {
     /// It is kept there.
     Kept(PathBuf),
     Removed,
+}
+
+/// What has become of a removed lapp.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Removed {
+    pub data: RemovedData,
+    /// Whether what the window of the lapp kept at its origin was to be cleaned, and was.
+    pub web_data: WebDataCleaning,
+}
+
+/// What has become of the data the window of a lapp kept at its origin.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WebDataCleaning {
+    /// The user has not asked for it: the data stays, and the name is listed as a leftover.
+    Skipped,
+    Cleaned,
+    /// It was asked for and has failed: the data stays, and the name is listed as a leftover.
+    Failed(String),
 }
 
 pub fn install_options(archive: &ArchiveIdentity, installed: &[InstalledLapp]) -> InstallOptions {
