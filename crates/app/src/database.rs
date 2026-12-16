@@ -2,7 +2,8 @@
 
 use std::fs;
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Instant;
 
 use anyhow::bail;
@@ -37,21 +38,33 @@ pub fn database_path(data_dir: &Path, path: &Path) -> anyhow::Result<PathBuf> {
     Ok(data_dir.join(path))
 }
 
-/// The deadline of the current call of the backend, which a long SQLite statement is interrupted at:
-/// the epoch deadline does not interrupt a host call.
+/// What interrupts a long SQLite statement, which dropping the call of the backend does not: the
+/// deadline of the current call, if it has one, and the termination of the backend.
 #[derive(Debug, Clone, Default)]
-pub struct CallDeadline(Arc<Mutex<Option<Instant>>>);
+pub struct CallDeadline {
+    deadline: Arc<RwLock<Option<Instant>>>,
+    terminating: Arc<AtomicBool>,
+}
 
 impl CallDeadline {
-    pub fn set(&self, deadline: Instant) {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(deadline);
+    pub fn new(terminating: Arc<AtomicBool>) -> Self {
+        Self {
+            deadline: Default::default(),
+            terminating,
+        }
+    }
+
+    pub fn set(&self, deadline: Option<Instant>) {
+        *self.deadline.write().unwrap_or_else(PoisonError::into_inner) = deadline;
     }
 
     fn is_over(&self) -> bool {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .is_some_and(|deadline| Instant::now() >= deadline)
+        self.terminating.load(Ordering::Relaxed)
+            || self
+                .deadline
+                .read()
+                .unwrap_or_else(PoisonError::into_inner)
+                .is_some_and(|deadline| Instant::now() >= deadline)
     }
 }
 
@@ -217,13 +230,31 @@ mod tests {
     fn long_statement_is_interrupted_at_the_deadline() {
         let deadline = CallDeadline::default();
         let mut database = Database::new(PathBuf::from(":memory:"), deadline.clone());
-        deadline.set(Instant::now() + Duration::from_millis(100));
+        deadline.set(Some(Instant::now() + Duration::from_millis(100)));
 
         let started = Instant::now();
-        let endless = "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c) SELECT count(*) FROM c";
-        let result = query_row(database.connection().unwrap(), endless, Vec::new());
+        let result = query_row(database.connection().unwrap(), ENDLESS, Vec::new());
 
         assert!(result.is_err(), "{result:?}");
         assert!(started.elapsed() < Duration::from_secs(5));
     }
+
+    #[test]
+    fn long_statement_is_interrupted_by_the_termination() {
+        let terminating = Arc::new(AtomicBool::new(false));
+        let mut database = Database::new(PathBuf::from(":memory:"), CallDeadline::new(terminating.clone()));
+
+        let flag = terminating.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            flag.store(true, Ordering::Relaxed);
+        });
+        let started = Instant::now();
+        let result = query_row(database.connection().unwrap(), ENDLESS, Vec::new());
+
+        assert!(result.is_err(), "{result:?}");
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    const ENDLESS: &str = "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c) SELECT count(*) FROM c";
 }

@@ -21,7 +21,7 @@ use wingy_hypertext::class::{CHECKBOX_GROUP_ITEMS, CLUSTER, GAP_L, GAP_S, GAP_XS
 use wingy_hypertext::component::button::Button;
 use wingy_hypertext::component::checkbox::Checkbox;
 use wingy_hypertext::component::checkbox_group::CheckboxGroup;
-use wingy_hypertext::component::input::Input;
+use wingy_hypertext::component::input::{Input, InputType};
 use wingy_hypertext::component::switch::Switch;
 use wingy_hypertext::htmx::HtmxSetters;
 use wingy_hypertext::layout::details::{Details, DetailsBody, DetailsHeader};
@@ -60,6 +60,15 @@ pub fn query(name: &str, params: &HashMap<String, String>) -> Result<UpdateQuery
         "enabled" => query.enabled(checked),
         "autoload" => query.autoload(checked),
         "clean_web_data" => query.clean_web_data(checked),
+        // Empty is no deadline, as zero is.
+        "call_timeout" => match param("timeout").trim() {
+            "" => query.call_timeout_ms(0),
+            timeout => query.call_timeout_ms(
+                timeout
+                    .parse::<u64>()
+                    .map_err(|_| t!("settings.not_a_timeout", value = timeout).into_owned())?,
+            ),
+        },
         "permission" => {
             let permission: Permission = match side()? {
                 LappSide::Front => param("name")
@@ -162,6 +171,11 @@ fn section(lapp: &LappInfo) -> impl Renderable + '_ {
     }
     let path = update_path(lapp);
     let target = row_selector(&lapp.name);
+    let call_timeout = user
+        .application
+        .call_timeout_ms
+        .map(|timeout| timeout.to_string())
+        .unwrap_or_default();
 
     rsx! {
         <div class=(STACK, " ", GAP_L, " lapp-settings")>
@@ -211,6 +225,25 @@ fn section(lapp: &LappInfo) -> impl Renderable + '_ {
             }
             (hosts(lapp, LappSide::Front))
             (hosts(lapp, LappSide::Back))
+            @if lapp.has_backend {
+                <form
+                    class=(CLUSTER, " ", GAP_XS, " wa-align-items-end")
+                    hx-post=(path.as_str())
+                    hx-vals=r#"{"field":"call_timeout"}"#
+                    hx-target=(target.as_str())
+                    hx-swap="outerHTML"
+                >
+                    <Input
+                        class=SIZE_SMALL
+                        input_type=(InputType::Number)
+                        name="timeout"
+                        value=(call_timeout.as_str())
+                        label=(t!("settings.call_timeout"))
+                        hint=(t!("settings.call_timeout_hint"))
+                    />
+                    <Button class=SIZE_SMALL appearance=Outlined>(t!("settings.set"))</Button>
+                </form>
+            }
             <span class="lapp-settings-label">(t!("settings.data_dir", dir = data_dir))</span>
             // The dialog asks before anything is removed.
             <div>

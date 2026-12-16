@@ -79,7 +79,7 @@
 | Реестр лаппов: чтение `config.toml`, `enabled`, `autoload`, ленивый запуск | `laplace_server/src/lapps/{manager,lapp,settings}.rs` | схема манифеста есть, не читается; все back-и грузятся при старте |
 | Управление настройками лаппа с записью в `config.toml` и перезапуском | `LappsManager::update_lapp_settings`, `FileSettings` | нет |
 | Проверка `enabled` и разрешений перед запросом | `LappsProvider::handle_allowed` | нет |
-| Актор на лапп в своём потоке, очередь сообщений | `service/lapp.rs` (`truba`) | общий `Mutex<HashMap>`, синхронная команда в главном потоке |
+| Актор на лапп в своём потоке, очередь сообщений | `service/lapp.rs` (`truba`) | сделано (`26-12-13`): актор на лапп (`truba`) на общем runtime лаппов, async wasmtime |
 | Инициализация back-а (`init`) | `Lapp::instantiate` | нет |
 | FS: preopen `data_dir` с правами по `file_read`/`file_write` | `Lapp::instantiate` | WASI без preopen |
 | SQLite (`db_execute`, `db_query`, `db_query_row`) | `wasm_interop/database.rs`, `laplace_wasm/src/database.rs` | нет |
@@ -261,6 +261,13 @@ front → back — новая команда, вызывающая back под �
 
 ## Этап 5. P2P
 
+5.0. Сделано (`26-12-13 lapp actors.md`). Актор на лапп (`crates/app/src/lapps/actor.rs`, `truba`)
+владеет back-ом и принимает обращения к нему очередью сообщений; акторы работают на отдельном runtime
+лаппов, вызовы wasm асинхронные и прерываются отбрасыванием (`Stop` через очередь, `Terminate` мимо
+неё). Это основа для того, что живёт дольше вызова: таймеры, WebSocket и gossipsub — задачи актора
+(`truba::Children`), а их события — сообщения его очереди. Вместе с фоновой работой — отмена вызова
+по согласию back-а и запросы back → back (правила — `docs/architecture.md`, «Исполнение back-ов»).
+
 5.1. Перенести `GossipsubService` на актуальный libp2p как сервис хоста на лапп (tokio): импорт
 `p2p` (`dial`, `add-address`, `publish`, `close`), экспорт `on-p2p-message`, ответы на операции — как
 `MessageIn::Response` в старом. Право `tcp` back-а; настройки — `required.network.gossipsub` в
@@ -413,7 +420,7 @@ chat (8.4) — последними в MVP или сразу после: они 
 
 Сознательно не переносится: HTTP-сервер, access token и TLS (в Tauri нет сетевого входа — вернуть
 можно отдельным режимом удалённого доступа поверх той же диспетчеризации), ручное ABI
-`alloc`/`dealloc`/borsh (заменено WIT), Yew/MDC, `truba`, `laplace_mobile`, `additional_static_dirs`.
+`alloc`/`dealloc`/borsh (заменено WIT), Yew/MDC, `laplace_mobile`, `additional_static_dirs`.
 
 ## Будущий серверный режим (не в MVP)
 

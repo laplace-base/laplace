@@ -121,8 +121,15 @@ pub async fn update_lapp(query: &UpdateQuery) -> Result<LappInfo, Error> {
     Ok(serde_wasm_bindgen::from_value(info)?)
 }
 
-/// Stops the backend of the lapp `name`; its window, if open, stays.
+/// Stops the backend of the lapp `name`; its window, if open, stays. A backend that is still busy
+/// with a call is told as stopping: asked again, the stop is waited for more.
 pub async fn stop_lapp(name: &str) -> Result<LappInfo, Error> {
     let info = try_invoke("stop_lapp", serde_wasm_bindgen::to_value(&NameArgs { name })?).await?;
+    Ok(serde_wasm_bindgen::from_value(info)?)
+}
+
+/// Stops the backend of the lapp `name` at once, interrupting its call in progress.
+pub async fn terminate_lapp(name: &str) -> Result<LappInfo, Error> {
+    let info = try_invoke("terminate_lapp", serde_wasm_bindgen::to_value(&NameArgs { name })?).await?;
     Ok(serde_wasm_bindgen::from_value(info)?)
 }

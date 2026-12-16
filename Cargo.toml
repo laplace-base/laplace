@@ -40,6 +40,7 @@ console_log = "1.1"
 const_format = "0.2"
 ed25519-dalek = { version = "3.0", default-features = false, features = ["fast", "zeroize"] }
 flexi_logger = "0.32"
+futures = { version = "0.3", default-features = false, features = ["std"] }
 getrandom = "0.3"
 http = "1.5"
 http-body-util = "0.1"
@@ -73,6 +74,7 @@ sha2 = "0.11"
 thiserror = "2.0"
 tokio = { version = "1.54", default-features = false }
 toml = "1.2"
+truba = "0.1"
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 wasm-dom = "2.2"

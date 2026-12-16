@@ -1,5 +1,7 @@
 use std::fs;
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use anyhow::{Context as _, anyhow};
 use laplace_settings::lapp::access::BackPermission;
@@ -34,6 +36,8 @@ pub struct InstanceContext {
     pub front: FrontSlot,
     /// Whether the frontend and the backend may talk: the `invoke_back` permission of the front.
     pub invoke_back: bool,
+    /// Set while the backend is being terminated.
+    pub terminating: Arc<AtomicBool>,
 }
 
 impl InstanceContext {
@@ -85,7 +89,7 @@ impl WasiStates {
                 .map_err(|err| anyhow!("Failed to open the data directory '{}': {err:#}", data_dir.display()))?;
         }
         let ctx = builder.build();
-        let deadline = CallDeadline::default();
+        let deadline = CallDeadline::new(context.terminating);
 
         Ok(Self {
             table: ResourceTable::new(),

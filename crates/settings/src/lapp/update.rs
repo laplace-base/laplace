@@ -24,6 +24,9 @@ pub struct UpdateQuery {
     /// Whether the window of the lapp clears what is kept at its origin when it starts next.
     #[serde(default)]
     pub clean_web_data: Option<bool>,
+    /// The deadline of a call of the backend; zero is none.
+    #[serde(default)]
+    pub call_timeout_ms: Option<u64>,
     #[serde(default)]
     pub allow_permission: Option<Permission>,
     #[serde(default)]
@@ -50,6 +53,7 @@ impl UpdateQuery {
             enabled,
             autoload,
             clean_web_data,
+            call_timeout_ms,
             allow_permission,
             deny_permission,
             allow_http_host,
@@ -59,6 +63,7 @@ impl UpdateQuery {
         enabled.is_some()
             || autoload.is_some()
             || clean_web_data.is_some()
+            || call_timeout_ms.is_some()
             || allow_permission.is_some()
             || deny_permission.is_some()
             || allow_http_host.is_some()
@@ -101,6 +106,11 @@ impl UpdateQuery {
 
     pub fn clean_web_data(mut self, clean_web_data: impl Into<Option<bool>>) -> Self {
         self.clean_web_data = clean_web_data.into();
+        self
+    }
+
+    pub fn call_timeout_ms(mut self, call_timeout_ms: impl Into<Option<u64>>) -> Self {
+        self.call_timeout_ms = call_timeout_ms.into();
         self
     }
 

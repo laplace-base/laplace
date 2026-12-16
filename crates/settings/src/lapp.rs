@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_with::skip_serializing_none;
+use strum::FromRepr;
 
 use crate::lapp::access::{BackPermission, FrontPermission, Permission};
 use crate::lapp::network::Network;
@@ -82,6 +83,8 @@ pub struct ApplicationUserSettings {
     /// the installation if the user says so.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub clean_web_data: bool,
+    /// How long a call of the backend may run before it is interrupted; no limit if not set.
+    pub call_timeout_ms: Option<u64>,
 }
 
 impl Default for ApplicationUserSettings {
@@ -93,6 +96,7 @@ impl Default for ApplicationUserSettings {
             access_token: None,
             data_dir: None,
             clean_web_data: false,
+            call_timeout_ms: None,
         }
     }
 }
@@ -1025,6 +1029,16 @@ impl LappUserSettings {
             }
         }
 
+        // Zero is no limit.
+        if let Some(call_timeout_ms) = query.call_timeout_ms {
+            let call_timeout_ms = Some(call_timeout_ms).filter(|timeout| *timeout > 0);
+            if self.application.call_timeout_ms != call_timeout_ms {
+                self.application.call_timeout_ms = call_timeout_ms;
+            } else {
+                query.call_timeout_ms = None;
+            }
+        }
+
         if let Some(permission) = query.allow_permission
             && !((permission.is_implicit() || manifest.required.permissions.contains(permission))
                 && self.allow(permission))
@@ -1318,16 +1332,49 @@ impl LappUserSettings {
     }
 }
 
+/// What the backend of a lapp is doing.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, FromRepr)]
+#[serde(rename_all = "snake_case")]
+#[repr(u8)]
+pub enum BackState {
+    #[default]
+    Stopped,
+
+    Starting,
+
+    /// Started and waiting for a request.
+    Running,
+
+    /// In a call.
+    Busy,
+}
+
 /// What the launcher shows of a registered lapp.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct LappInfo {
     pub name: String,
+
     pub manifest_settings: LappManifestSettings,
+
     pub user_settings: LappUserSettings,
+
     /// Whether the lapp has a backend: without one it is a frontend only, never running.
     #[serde(default)]
     pub has_backend: bool,
+
     pub is_running: bool,
+
+    #[serde(default)]
+    pub back_state: BackState,
+
+    /// How long the call in progress has been running.
+    #[serde(default)]
+    pub busy_ms: Option<u64>,
+
+    /// Whether a stop of the backend waits for the calls before it.
+    #[serde(default)]
+    pub is_stopping: bool,
+
     /// The fingerprint of the key of the publisher, for show; none for an unsigned lapp.
     #[serde(default)]
     pub publisher_fingerprint: Option<String>,
@@ -1907,6 +1954,22 @@ mod tests {
             front: vec![],
             back: vec![BackPermission::Database, BackPermission::LappsIncoming],
         });
+    }
+
+    #[test]
+    fn call_timeout_is_set_and_unset_by_zero() {
+        let manifest = lapp_settings(&[], &[]);
+        let mut user = LappUserSettings::new(&manifest);
+
+        let set = UpdateQuery::new("test").call_timeout_ms(500);
+        assert_eq!(user.apply(set.clone(), &manifest), set);
+        assert_eq!(user.application.call_timeout_ms, Some(500));
+        assert!(!user.apply(set, &manifest).is_applied());
+
+        let unset = UpdateQuery::new("test").call_timeout_ms(0);
+        assert!(user.apply(unset.clone(), &manifest).is_applied());
+        assert_eq!(user.application.call_timeout_ms, None);
+        assert!(!user.apply(unset, &manifest).is_applied());
     }
 
     #[test]

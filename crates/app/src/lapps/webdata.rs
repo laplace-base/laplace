@@ -70,11 +70,7 @@ pub fn page(csp: &str, then_start: bool) -> Response<Vec<u8>> {
 }
 
 pub fn script(csp: &str) -> Response<Vec<u8>> {
-    response(
-        "text/javascript",
-        include_str!("./clean/clean.js").to_owned(),
-        csp,
-    )
+    response("text/javascript", include_str!("./clean/clean.js").to_owned(), csp)
 }
 
 fn read_names(path: &Path) -> Vec<String> {

@@ -28,12 +28,12 @@ lapp's `handler.handle`. The Tauri window *label* is the lapp name — that is h
 | `crates/settings` | `laplace-settings` | `Laplace.toml` (platform), lapp `manifest.toml` and user decision schemas, shared by host and front; file IO behind the `io` feature |
 | `crates/lar` | `laplace-lar` | The lapp archive `.lar` (`docs/lar.md`): reading with checks and limits, ed25519 signing and verifying, unpacking; the `lar` binary (feature `cli`, which alone needs `clap`) makes a key, packs a deployed lapp (`cargo make -e APP_NAME=<name> lar`, key from `LAPLACE_LAR_KEY`) and verifies an archive |
 
-Installing lapps: `crates/app/src/lapps/install.rs` (`inspect_lar`/`install_lar`, directory replacement through `.<name>.tmp` → `.new` → `<name>` with `.prev`, `recover` at startup), launcher dialog in `crates/front/src/add.rs`; removal (`removal_info`/`remove_lapp` in the same host module, dialog in `crates/front/src/remove.rs`) deletes the default data directory only on the user's explicit mark and never a data directory outside of it; what the window of a removed lapp left in the webview profile is cleaned by a host-served page at its origin (`crates/app/src/lapps/webdata.rs`, `crates/app/assets/clean/`), on the user's choice; the registry is `RwLock<HashMap<String, Arc<Lapp>>>`. The vendored wingy styles in `webassets/vendor/wingy/style` are a copy of `webassets/style` of the wingy revision in `Cargo.lock` — update them together.
+Installing lapps: `crates/app/src/lapps/install.rs` (`inspect_lar`/`install_lar`, directory replacement through `.<name>.tmp` → `.new` → `<name>` with `.prev`, `recover` at startup), launcher dialog in `crates/front/src/add.rs`; removal (`removal_info`/`remove_lapp` in the same host module, dialog in `crates/front/src/remove.rs`) deletes the default data directory only on the user's explicit mark and never a data directory outside of it; what the window of a removed lapp left in the webview profile is cleaned by a host-served page at its origin (`crates/app/src/lapps/webdata.rs`, `crates/app/assets/clean/`), on the user's choice; the registry is `papaya::HashMap<String, Arc<Lapp>>`, whose guard (`LappsGuard`) is for synchronous reads only — asynchronous code clones the `Arc<Lapp>` out (`LappsManager::lapp`). The vendored wingy styles in `webassets/vendor/wingy/style` are a copy of `webassets/style` of the wingy revision in `Cargo.lock` — update them together.
 | `crates/common-api` | `laplace-common-api` | Serde-able `http::{Request,Response,Header}` shared by host and front |
 | `crates/front-api` | `laplace-front-api` | wasm-side bindings to `window.__TAURI__.core.invoke` |
 | `crates/back-api` | `laplace-back-api` | SDK of lapp backs: `wit_bindgen::generate!` bindings, trait `Lapp` + `export!`, WIT ↔ `http` conversion, `Router` |
 | `examples/echo/{back,front}` | `echo-back`, `echo-front` | Reference lapp |
-| `examples/probe/back` | `probe-back` | Test-only back the host tests drive (loop, out of memory, `init`, output, panic, files, outgoing HTTP via `/fetch?url=…`, push via `/push` and `on_message`) |
+| `examples/probe/back` | `probe-back` | Test-only back the host tests drive (loop, sleep, endless query, computing, out of memory, `init`, output, panic, files, outgoing HTTP via `/fetch?url=…`, push via `/push` and `on_message`) |
 | `examples/todo/{back,front,common}` | `todo-back`, `todo-front`, `todo-common` | Todo lapp (TodoMVC): tasks in the lapp database (`laplace_back_api::database`); the front hands every htmx action to its wasm `router`, which calls the back and renders `#todo` anew; the host tests run the back |
 | `examples/notes/{back,front,common}` | `notes-back`, `notes-front`, `notes-common` | Notes lapp: markdown files `<name>.md` in the lapp data directory (`file_read`/`file_write`, `std::fs` on `/`); the front renders markdown with `pulldown-cmark`, HTML in notes shown as text; the host tests run the back |
 | `examples/todomvc/front` | — | TodoMVC in vanilla JS (`tastejs/todomvc` `javascript-es6`), a frontend only: `store.js` reaches the todo back through `request_lapp`; deployed by `cargo make todomvc` (`static-front`: web assets and manifest, no Rust); see its README for the user decisions both lapps need |
@@ -87,12 +87,41 @@ every lapp has that directory, with a backend or not.
 CI (`.github/workflows/ci.yml`) runs only `cargo make lint` and `cargo make test`.
 
 Host tests live in `crates/app/tests/` and run real lapp backends through
-`laplace_app_lib::api::http::process_http` — the `handle_http` path without Tauri. `tests/lapps.rs`
+`laplace_app_lib::api::http::process_http` — the `handle_http` path without Tauri. They are
+`#[tokio::test]`s: everything that reaches a backend is asynchronous. `tests/lapps.rs`
 builds temporary lapp roots (`Fixture`) with the manifests and user settings a test needs and the
 built echo component copied in as each lapp's backend (`Fixture::lapp_with_back` picks another one:
-`examples/probe` loops on `/loop` and runs out of memory on `/alloc`), so `cargo make test` first
+`examples/probe` loops on `/loop`, sleeps on `/sleep?ms=…`, runs an endless query on `/query` and runs
+out of memory on `/alloc`), so `cargo make test` first
 builds and deploys the components (`test-backs`); a new backend a test needs goes there too. Plain
-`cargo test` fails on a missing component.
+`cargo test` fails on a missing component. The `measure_*` tests there are ignored: they print the
+cost of a request and of the epoch yield for a release build.
+
+## Lapp backends at run time
+
+`docs/architecture.md`, «Исполнение back-ов», is the reference; in short:
+
+- Every lapp has an **actor** (`crates/app/src/lapps/actor.rs`, `truba`) that owns its compiled
+  component and its instance; nothing else touches them, and there is no lock around them. What
+  reaches a backend is a message in the queue of its actor (`LappMessage`), so `LappsManager` is
+  asynchronous wherever it does (`handle_http`, `request_lapp`, `send_to_back`, `stop_lapp`,
+  `terminate_lapp`, `update_lapp`, `install_lar`, `remove_lapp`), and the Tauri commands await it
+  without `spawn_blocking`. `Lapp` is only what is shared: the manifest, the user decisions under an
+  `RwLock`, the front subscriber and the state the actor publishes.
+- The actors run on **the runtime of the lapps**, a multi-thread tokio runtime owned by
+  `LappsManager` (`lapps.runtime_threads`, the number of cores by default), not on the Tauri one.
+- wasmtime is used **asynchronously** (`add_to_linker_async`, `call_async`). Never call a backend
+  with the synchronous API from asynchronous code: the synchronous WASI goes through
+  `wasmtime_wasi::runtime::in_tokio`, which panics inside a runtime task. A call is interrupted by
+  dropping its future; running code gives way at every epoch tick (`lapps.yield_interval_ms`), a
+  SQLite statement is interrupted by its progress handler (`database::CallDeadline`).
+- A call has **no deadline** unless the user gives the lapp one (`application.call_timeout_ms` of
+  its decisions). A request waits in the queue for `lapps.queue_timeout_ms` at most (`LappError::Busy`).
+- **`Stop`** is a message of the queue: the calls before it run to their end. **`Terminate`**
+  goes past the queue and drops the call in progress. A command that needs a stopped backend waits
+  for `manager::STOP_WAIT` and then reports the lapp as still stopping (`LappInfo::is_stopping`,
+  `LappError::Stopping`) — the launcher asks the user to wait or to terminate; the host never
+  escalates by itself. An update or a removal changes nothing on the disk before the backend stops.
 
 **Agents: run builds quietly.** A full build prints hundreds of `Compiling …` lines that only waste
 context, so suppress the progress output and keep only warnings, errors and test results:
@@ -207,7 +236,11 @@ need its own way to unpack the bundle.
 - `Laplace.toml` in the repo root (platform config, **gitignored** — it is a local file, not a template):
   `platform.lang`, `platform.frontend_assets_root` (defaults to `lapps/front`),
   `log.spec`, `lapps.back_root`, `lapps.config_root`, `lapps.data_root`, `lapps.allowed`,
-  `lapps.call_timeout_ms` (call deadline, 10 s) and `lapps.memory_limit_mb` (256 MB per instance).
+  `lapps.memory_limit_mb` (256 MB per instance), `lapps.runtime_threads` (worker threads of the
+  runtime of the lapps, the number of cores if not set), `lapps.yield_interval_ms` (how often running
+  backend code gives way, 10 ms) and `lapps.queue_timeout_ms` (how long a request waits for a busy
+  backend, 10 s); none of the three may be zero. There is no platform-wide call deadline: it is a
+  user decision per lapp (`application.call_timeout_ms` in `lapps.config_root/<name>.toml`).
   The stdout / stderr of a lapp backend are logged under the target `lapp::<name>` (`info` / `warn`),
   so `log.spec = "info, lapp::echo=debug"` tunes one lapp. Path is
   overridable with `-c/--config`. Env overrides use the `LAPLACE__` prefix, e.g. `LAPLACE__PLATFORM__LANG=ru`.

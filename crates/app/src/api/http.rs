@@ -9,7 +9,8 @@ use crate::lapps::LappError;
 
 bindgen!({
     path: "../../wit",
-    world: "back"
+    world: "back",
+    exports: { default: async },
 });
 
 pub mod convert {
@@ -135,12 +136,9 @@ pub async fn handle_http(
     webview_window: tauri::WebviewWindow,
     request: http::Request,
 ) -> Result<http::Response, String> {
-    let lapp_name = webview_window.label().to_owned();
-
-    tauri::async_runtime::spawn_blocking(move || process_http(&app.state::<State>(), &lapp_name, request))
+    process_http(&app.state::<State>(), webview_window.label(), request)
         .await
-        .map_err(|err| format!("The request handling task has failed: {err}"))
-        .and_then(|result| result.map_err(|err| err.to_string()))
+        .map_err(|err| err.to_string())
         .inspect_err(|err| log::error!("{err}"))
 }
 
@@ -153,19 +151,17 @@ pub async fn request_lapp(
     lapp: String,
     request: http::Request,
 ) -> Result<http::Response, String> {
-    let caller = webview_window.label().to_owned();
-
-    tauri::async_runtime::spawn_blocking(move || process_lapp_request(&app.state::<State>(), &caller, &lapp, request))
+    process_lapp_request(&app.state::<State>(), webview_window.label(), &lapp, request)
         .await
-        .map_err(|err| format!("The request handling task has failed: {err}"))
-        .and_then(|result| result.map_err(|err| err.to_string()))
+        .map_err(|err| err.to_string())
         .inspect_err(|err| log::error!("{err}"))
 }
 
-pub fn process_http(state: &State, lapp_name: &str, request: http::Request) -> Result<http::Response, HttpError> {
+pub async fn process_http(state: &State, lapp_name: &str, request: http::Request) -> Result<http::Response, HttpError> {
     let response = state
         .lapps
-        .handle_http(lapp_name, &convert::into_wit_http_request(request))?;
+        .handle_http(lapp_name, convert::into_wit_http_request(request))
+        .await?;
 
     convert::from_wit_http_response(response).map_err(|error| HttpError::InvalidResponse {
         name: lapp_name.into(),
@@ -174,7 +170,7 @@ pub fn process_http(state: &State, lapp_name: &str, request: http::Request) -> R
 }
 
 /// The request of `caller` to the lapp `target`: [`request_lapp`] without Tauri.
-pub fn process_lapp_request(
+pub async fn process_lapp_request(
     state: &State,
     caller: &str,
     requested: &str,
@@ -182,7 +178,8 @@ pub fn process_lapp_request(
 ) -> Result<http::Response, HttpError> {
     let response = state
         .lapps
-        .request_lapp(caller, requested, convert::into_wit_http_request(request))?;
+        .request_lapp(caller, requested, convert::into_wit_http_request(request))
+        .await?;
 
     convert::from_wit_http_response(response).map_err(|error| HttpError::InvalidResponse {
         name: requested.into(),

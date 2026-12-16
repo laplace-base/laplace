@@ -30,7 +30,7 @@ use wingy_hypertext::htmx::HtmxSetters;
 use wingy_hypertext::layout::dialog::{Dialog, DialogBody, DialogHeader};
 use wingy_hypertext::variant::Variant::*;
 
-use crate::{api, settings};
+use crate::{api, lapps, settings};
 
 /// The dialog; `data-dialog="open add-lapp"` on an element opens it.
 pub const DIALOG_ID: &str = "add-lapp";
@@ -90,7 +90,23 @@ pub async fn route(path: &str, params: &HashMap<String, String>) -> Option<Strin
                 _ => InstallAction::New(name.clone()),
             };
 
-            match api::install_lar(&param("digest"), &action, params.contains_key("clean_web_data")).await {
+            if let InstallAction::Update(name) = &action {
+                lapps::terminate_if_asked(name, params).await;
+            }
+            let installed = api::install_lar(&param("digest"), &action, params.contains_key("clean_web_data")).await;
+
+            match installed {
+                // Nothing is updated while the backend is busy with a call: the host keeps the
+                // archive, and the dialog asks what to do and installs again.
+                Err(_) if matches!(&action, InstallAction::Update(name) if lapps::is_stopping(name).await) => {
+                    let vals = ["digest", "action", "name", "clean_web_data"]
+                        .into_iter()
+                        .filter_map(|key| Some((key.to_owned(), params.get(key)?.as_str().into())))
+                        .collect();
+                    lapps::stopping_prompt(&name, path, &vals, RESULT_SELECTOR, "innerHTML")
+                        .render()
+                        .into_inner()
+                },
                 Ok(lapp) => {
                     refresh_lapps();
                     let message = match action {

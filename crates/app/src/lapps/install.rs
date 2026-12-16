@@ -119,7 +119,7 @@ impl LappsManager {
     /// Installs the archive `content` — the one inspected, by `digest` — as `action` says, into the
     /// lapp roots and `front_root`, and registers the lapp. The rules are checked anew. With
     /// `clean_web_data`, the first page of the window of a new lapp clears the data of its origin.
-    pub fn install_lar(
+    pub async fn install_lar(
         &self,
         content: &[u8],
         file_name: &str,
@@ -133,7 +133,6 @@ impl LappsManager {
             return Err(install_error("the archive is not the one that was inspected"));
         }
 
-        let lapps = self.guard();
         let (name, is_update) = match action {
             InstallAction::Update(name) => {
                 let candidate = checked
@@ -151,11 +150,19 @@ impl LappsManager {
                 if !lapp::is_valid_name(name) || lapp::is_reserved(name) {
                     return Err(install_error(format!("'{name}' cannot name a lapp")));
                 }
-                if lapps.lapp(name).is_some() || self.settings().back_root.join(name).exists() {
+                if self.lapp(name).is_some() || self.settings().back_root.join(name).exists() {
                     return Err(install_error(format!("the name '{name}' is taken")));
                 }
                 (name, false)
             },
+        };
+
+        // The backend of an updated lapp stops before anything changes on the disk, and stays
+        // stopped until the new one is registered: a running one would keep the old component.
+        let installed = self.lapp(name).filter(|_| is_update);
+        let _closing = match &installed {
+            Some(lapp) => Some(self.close(name, lapp).await?),
+            None => None,
         };
 
         let back_root = self.settings().back_root.clone();
@@ -174,8 +181,8 @@ impl LappsManager {
         // The decisions of the user: kept by an update, initial for a new lapp — whatever a removed
         // lapp of the name has left.
         let config_path = self.settings().user_config_path(name);
-        let mut user_settings = match lapps.lapp(name) {
-            Some(lapp) if is_update => lapp.user_settings_read().clone(),
+        let mut user_settings = match &installed {
+            Some(lapp) => lapp.user_settings_read().clone(),
             _ => {
                 // The window of a new lapp clears the data of its origin on its first page only if
                 // the user has said so.
@@ -194,8 +201,7 @@ impl LappsManager {
                 .map_or(0, |time| time.as_secs()),
         });
 
-        // The backend stops before its files go: a running one would keep the old component.
-        lapps.unregister(name);
+        self.unregister(name).await;
         for root in roots {
             switch(root, name)?;
         }
@@ -206,7 +212,7 @@ impl LappsManager {
                 error,
             })?;
 
-        let info = lapps.register(name)?.info(name);
+        let info = self.register(name)?.info(name);
         self.remember_web_data();
         Ok(info)
     }
@@ -307,16 +313,19 @@ impl LappsManager {
         })
     }
 
-    /// Removes the lapp `name`: out of the registry — its backend stops, waiting for a call in
-    /// progress — then its back and front directories with the leftovers of its installations, then
+    /// Removes the lapp `name`: its backend stops — nothing is removed until it has — then the lapp
+    /// goes out of the registry, then its back and front directories with the leftovers of its installations, then
     /// the decisions of the user about it, so that the next lapp of the name inherits nothing.
     ///
     /// The data in its default data directory is removed only with `remove_data`; a data directory
     /// outside of the default one is never touched. A name that is not in the registry is removed
     /// too, if a failed removal has left something of it.
-    pub fn remove_lapp(&self, name: &str, remove_data: bool, front_root: &Path) -> LappResult<RemovedData> {
+    pub async fn remove_lapp(&self, name: &String, remove_data: bool, front_root: &Path) -> LappResult<RemovedData> {
         let info = self.removal_info(name, front_root)?;
-        self.guard().unregister(name);
+        if let Some(lapp) = self.lapp(name) {
+            let _closing = self.close(name, &lapp).await?;
+            self.unregister(name).await;
+        }
 
         for path in self.lapp_paths(name, front_root) {
             let removed = if path.is_dir() {

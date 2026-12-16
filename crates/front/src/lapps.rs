@@ -3,6 +3,10 @@
 //! Every action is an htmx request to a client path that the `client-router` extension hands to
 //! [`route`](crate::route): `/lapps` renders the list, `/lapps/<name>/open` and `/lapps/<name>/stop`
 //! act and render it anew.
+//!
+//! A backend that is busy with a call does not stop at once. Whatever has asked for it — the Stop
+//! button, a change of the settings, an update or a removal of the lapp — then shows
+//! [`stopping_prompt`]: to wait more, which is the action once again, or to terminate the backend.
 
 use std::collections::HashMap;
 
@@ -10,7 +14,7 @@ use const_format::concatcp;
 use hypertext::prelude::{GlobalAttributes, HtmxAttributes, hypertext_elements};
 use hypertext::{Renderable, RenderableExt, rsx};
 use iconic::fontawesome;
-use laplace_settings::lapp::LappInfo;
+use laplace_settings::lapp::{BackState, LappInfo};
 use rust_i18n::t;
 use wingy_hypertext::appearance::Appearance::*;
 use wingy_hypertext::attributes::CommonAttributeSetters;
@@ -54,7 +58,7 @@ pub async fn route(path: &str, params: &HashMap<String, String>) -> Option<Strin
             .err()
             .map(|err| t!("lapps.clean_failed", name = name, error = err).into_owned()),
         Some((name, "update")) => return Some(update(name, params).await),
-        Some((name, "stop")) => return Some(stop(name).await),
+        Some((name, "stop")) => return Some(stop(name, params.contains_key(TERMINATE)).await),
         // The row does not change: the backend starts on the first request of the window, and the
         // list catches up when the launcher has the focus again.
         // A failure goes to the errors of the launcher, out of band.
@@ -131,13 +135,90 @@ pub fn error_callout(error: &str) -> impl Renderable + '_ {
     }
 }
 
-/// Stops the backend of the lapp `name`. Only the status and the Stop button of its row change, so
-/// only they are sent, out of band, with the errors of the row: its open settings stay open.
-async fn stop(name: &str) -> String {
-    let (lapp, error) = match api::stop_lapp(name).await {
+/// The parameter of an action that waits for a backend to stop: terminate it first.
+pub const TERMINATE: &str = "terminate";
+
+/// Whether the backend of the lapp `name` is still busy though it has been asked to stop.
+pub async fn is_stopping(name: &str) -> bool {
+    api::get_lapps()
+        .await
+        .is_ok_and(|lapps| lapps.iter().any(|lapp| lapp.name == name && lapp.is_stopping))
+}
+
+/// Terminates the backend of the lapp `name` if `params` of an action say so.
+pub async fn terminate_if_asked(name: &str, params: &HashMap<String, String>) {
+    if params.contains_key(TERMINATE)
+        && let Err(err) = api::terminate_lapp(name).await
+    {
+        log::error!("{}", t!("lapps.terminate_failed", name = name, error = err));
+    }
+}
+
+/// Asks what to do about the backend of the lapp `name` that is still busy with a call while an
+/// action waits for it to stop: to wait more or to terminate it. Either way the action `path` is
+/// asked again with `vals`, its parameters, and its answer goes to `target` as `swap` says.
+pub fn stopping_prompt<'a>(
+    name: &'a str,
+    path: &'a str,
+    vals: &serde_json::Map<String, serde_json::Value>,
+    target: &'a str,
+    swap: &'a str,
+) -> impl Renderable + 'a {
+    let wait_vals = serde_json::Value::Object(vals.clone()).to_string();
+    let mut terminate_vals = vals.clone();
+    terminate_vals.insert(TERMINATE.into(), "true".into());
+    let terminate_vals = serde_json::Value::Object(terminate_vals).to_string();
+    let hint = t!("lapps.terminate_hint").into_owned();
+
+    rsx! {
+        <Callout variant=Warning>
+            <div class=(STACK, " ", GAP_XS)>
+                <span>(t!("lapps.stopping_prompt", name = name))</span>
+                <div class=(CLUSTER, " ", GAP_XS)>
+                    <Button
+                        class=SIZE_SMALL
+                        appearance=Outlined
+                        hx_post=(path)
+                        hx_vals=(wait_vals.as_str())
+                        hx_target=(target)
+                        hx_swap=(swap)
+                    >
+                        (t!("lapps.wait_more"))
+                    </Button>
+                    <Button
+                        class=SIZE_SMALL
+                        variant=Danger
+                        appearance=Outlined
+                        attrs=(attrs!("title" = &hint))
+                        hx_post=(path)
+                        hx_vals=(terminate_vals.as_str())
+                        hx_target=(target)
+                        hx_swap=(swap)
+                    >
+                        (t!("lapps.terminate"))
+                    </Button>
+                </div>
+            </div>
+        </Callout>
+    }
+}
+
+/// Stops the backend of the lapp `name`, or terminates it. Only the status and the buttons of its
+/// row change, so only they are sent, out of band, with the errors of the row: its open settings
+/// stay open.
+async fn stop(name: &str, terminate: bool) -> String {
+    let stopped = if terminate {
+        api::terminate_lapp(name)
+            .await
+            .map_err(|err| t!("lapps.terminate_failed", name = name, error = err))
+    } else {
+        api::stop_lapp(name)
+            .await
+            .map_err(|err| t!("lapps.stop_failed", name = name, error = err))
+    };
+    let (lapp, error) = match stopped {
         Ok(lapp) => (Some(lapp), None),
-        Err(err) => {
-            let error = t!("lapps.stop_failed", name = name, error = err);
+        Err(error) => {
             log::error!("{error}");
             let current = api::get_lapps()
                 .await
@@ -151,6 +232,7 @@ async fn stop(name: &str) -> String {
         @if let Some(lapp) = &lapp {
             (status(lapp, true))
             (stop_button(lapp, true))
+            (stopping(lapp, true))
         }
         (errors(name, error.as_deref(), true))
     }
@@ -162,24 +244,35 @@ async fn stop(name: &str) -> String {
 /// keeps its height: a badge is taller than the line of the title.
 fn status(lapp: &LappInfo, oob: bool) -> impl Renderable + '_ {
     let id = format!("{}-status", row_id(&lapp.name));
+    let busy = t!("lapps.busy", seconds = lapp.busy_ms.unwrap_or_default() / 1000);
     rsx! {
         <span id=(id) hx-swap-oob=[oob.then_some("true")]>
             @if !lapp.user_settings.enabled() {
                 <Badge variant=Neutral appearance=Outlined>(t!("lapps.disabled"))</Badge>
+            } @else if lapp.is_stopping {
+                <Badge variant=Warning>(t!("lapps.stopping"))</Badge>
             } @else {
-                <Badge variant=Success class=(if lapp.is_running { "" } else { HIDDEN_ACTION })>(t!("lapps.running"))</Badge>
+                @match lapp.back_state {
+                    BackState::Busy => { <Badge variant=Warning appearance=Outlined>(busy)</Badge> }
+                    BackState::Starting => { <Badge variant=Neutral>(t!("lapps.starting"))</Badge> }
+                    BackState::Running => { <Badge variant=Success>(t!("lapps.running"))</Badge> }
+                    BackState::Stopped => { <Badge variant=Success class=HIDDEN_ACTION>(t!("lapps.running"))</Badge> }
+                }
             }
         </span>
     }
 }
 
-/// The Stop button of the row. It is always there, hidden when there is nothing to stop, so that
-/// the row keeps its width.
+/// The Stop button of the row, and the Terminate one next to it while the backend is in a call.
+/// Stop is always there, hidden when there is nothing to stop, so that the row keeps its width.
 fn stop_button(lapp: &LappInfo, oob: bool) -> impl Renderable + '_ {
     let id = format!("{}-stop", row_id(&lapp.name));
     let path = format!("/lapps/{}/stop", lapp.name);
     let stoppable = lapp.has_backend && lapp.is_running;
+    let terminable = stoppable && (lapp.back_state == BackState::Busy || lapp.is_stopping);
     let hint = t!("lapps.stop_hint");
+    let terminate_hint = t!("lapps.terminate_hint");
+    let terminate_vals = format!(r#"{{"{TERMINATE}":"true"}}"#);
     let class = if stoppable {
         SIZE_SMALL.to_owned()
     } else {
@@ -187,7 +280,20 @@ fn stop_button(lapp: &LappInfo, oob: bool) -> impl Renderable + '_ {
     };
 
     rsx! {
-        <span id=(id) hx-swap-oob=[oob.then_some("true")]>
+        <span id=(id) class=(CLUSTER, " ", GAP_XS) hx-swap-oob=[oob.then_some("true")]>
+            @if terminable {
+                <Button
+                    class=SIZE_SMALL
+                    variant=Danger
+                    appearance=Outlined
+                    attrs=(attrs!("title" = &terminate_hint))
+                    hx_post=(path.as_str())
+                    hx_vals=(terminate_vals.as_str())
+                    hx_swap="none"
+                >
+                    (t!("lapps.terminate"))
+                </Button>
+            }
             <Button
                 class=(class.as_str())
                 appearance=Outlined
@@ -199,6 +305,19 @@ fn stop_button(lapp: &LappInfo, oob: bool) -> impl Renderable + '_ {
                 (t!("lapps.stop"))
             </Button>
         </span>
+    }
+}
+
+/// The question of the row about its backend that is asked to stop and is still busy.
+fn stopping(lapp: &LappInfo, oob: bool) -> impl Renderable + '_ {
+    let id = format!("{}-stopping", row_id(&lapp.name));
+    let path = format!("/lapps/{}/stop", lapp.name);
+    rsx! {
+        <div id=(id) hx-swap-oob=[oob.then_some("true")]>
+            @if lapp.is_stopping {
+                (stopping_prompt(&lapp.name, &path, &Default::default(), "this", "none"))
+            }
+        </div>
     }
 }
 
@@ -307,6 +426,7 @@ fn item<'a>(lapp: &'a LappInfo, expanded: bool, error: Option<&'a str>) -> impl 
     rsx! {
         <div id=(row_id(&lapp.name)) class=(STACK, " ", GAP_XS, " lapp")>
         (errors(&lapp.name, error, false))
+        (stopping(lapp, false))
         <div class=(SPLIT, " ", GAP_S)>
             <div class=(STACK, " ", GAP_XS)>
                 <div class=(CLUSTER, " ", GAP_XS)>

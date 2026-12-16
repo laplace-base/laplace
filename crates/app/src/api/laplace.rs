@@ -52,8 +52,8 @@ pub fn get_lapps(webview_window: WebviewWindow, state: tauri::State<State>) -> R
     Ok(state.lapps.lapps())
 }
 
-/// Runs off the main thread: it writes the user settings file and waits for a call in progress
-/// to stop the backend.
+/// Writes the user settings file and stops the backend if the change needs it. The lapp whose
+/// backend is still busy is told as stopping: the launcher asks whether to wait or to terminate it.
 #[tauri::command]
 pub async fn update_lapp(
     app: AppHandle,
@@ -61,17 +61,8 @@ pub async fn update_lapp(
     query: UpdateQuery,
 ) -> Result<LappInfo, String> {
     require_launcher(webview_window.label(), "update_lapp").map_err(reject)?;
-    let handle = app.clone();
-    let (lapp_info, updated) = tauri::async_runtime::spawn_blocking(move || {
-        handle
-            .state::<State>()
-            .lapps()
-            .update_lapp(query)
-            .map(|(lapp, updated)| (lapp.info(&updated.lapp_name), updated))
-    })
-    .await
-    .map_err(|err| reject(format!("The lapp update task has failed: {err}")))?
-    .map_err(reject)?;
+    let (lapp, updated) = app.state::<State>().lapps.update_lapp(query).await.map_err(reject)?;
+    let lapp_info = lapp.info(&updated.lapp_name);
 
     // The policy of a page is fixed when it loads, so an open window takes the new one on reload.
     let changes_csp = updated.changes_hosts_of(LappSide::Front)
@@ -159,24 +150,27 @@ pub async fn install_lar(
             ))
         })?;
     }
-    let handle = app.clone();
-    let install_action = action.clone();
-    let info = tauri::async_runtime::spawn_blocking(move || {
-        let state = handle.state::<State>();
-        let pending = state.pending_lar.lock().unwrap_or_else(|err| err.into_inner()).take();
-        let pending = pending.ok_or_else(|| LappError::Install("no archive has been inspected".into()))?;
-        state.lapps.install_lar(
+    let state = app.state::<State>();
+    let pending = state.pending_lar.lock().unwrap_or_else(|err| err.into_inner()).take();
+    let pending = pending
+        .ok_or_else(|| LappError::Install("no archive has been inspected".into()))
+        .map_err(reject)?;
+    let installed = state
+        .lapps
+        .install_lar(
             &pending.content,
             &pending.file_name,
             &digest,
-            &install_action,
+            &action,
             clean_web_data,
             state.assets.root(),
         )
-    })
-    .await
-    .map_err(|err| reject(format!("The lapp installation task has failed: {err}")))?
-    .map_err(reject)?;
+        .await;
+    // The archive is kept for the next try: the user waits for the backend or terminates it.
+    if matches!(installed, Err(LappError::Stopping(_))) {
+        *state.pending_lar.lock().unwrap_or_else(|err| err.into_inner()) = Some(pending);
+    }
+    let info = installed.map_err(reject)?;
 
     match action {
         InstallAction::New(name) => crate::register_lapp_scheme(&app, &name).map_err(reject)?,
@@ -204,8 +198,9 @@ pub fn removal_info(
 }
 
 /// Removes the lapp `name`, closing its window; its data only with `remove_data`, and only that of
-/// its default data directory; what its window kept at its origin only with `clean_web_data`. Runs
-/// off the main thread: it waits for a call in progress to stop the backend.
+/// its default data directory; what its window kept at its origin only with `clean_web_data`.
+/// Nothing is removed while the backend is still busy: the launcher asks whether to wait or to
+/// terminate it, and removes again.
 #[tauri::command]
 pub async fn remove_lapp(
     app: AppHandle,
@@ -222,15 +217,12 @@ pub async fn remove_lapp(
             .unwrap_or_else(|err| log::warn!("Failed to close the window of lapp '{name}': {err}"));
     }
 
-    let handle = app.clone();
-    let lapp_name = name.clone();
-    let data = tauri::async_runtime::spawn_blocking(move || {
-        let state = handle.state::<State>();
-        state.lapps.remove_lapp(&lapp_name, remove_data, state.assets.root())
-    })
-    .await
-    .map_err(|err| reject(format!("The lapp removal task has failed: {err}")))?
-    .map_err(reject)?;
+    let state = app.state::<State>();
+    let data = state
+        .lapps
+        .remove_lapp(&name, remove_data, state.assets.root())
+        .await
+        .map_err(reject)?;
 
     let web_data = if clean_web_data {
         match clean_origin(&app, &name).await {
@@ -341,19 +333,21 @@ pub async fn clean_web_data(app: AppHandle, webview_window: WebviewWindow, name:
     clean_origin(&app, &name).await.map_err(reject)
 }
 
-/// Runs off the main thread: it waits for a call in progress to stop the backend.
+/// Stops the backend of the lapp `name` after the calls in its queue. The lapp whose backend is
+/// still busy is told as stopping: asked again, the command waits for the same stop.
 #[tauri::command]
 pub async fn stop_lapp(app: AppHandle, webview_window: WebviewWindow, name: String) -> Result<LappInfo, String> {
     require_launcher(webview_window.label(), "stop_lapp").map_err(reject)?;
-    tauri::async_runtime::spawn_blocking(move || {
-        app.state::<State>()
-            .lapps()
-            .stop_lapp(&name)
-            .map(|lapp| lapp.info(&name))
-    })
-    .await
-    .map_err(|err| reject(format!("The lapp stop task has failed: {err}")))?
-    .map_err(reject)
+    let lapp = app.state::<State>().lapps.stop_lapp(&name).await.map_err(reject)?;
+    Ok(lapp.info(&name))
+}
+
+/// Stops the backend of the lapp `name` at once, interrupting its call in progress.
+#[tauri::command]
+pub async fn terminate_lapp(app: AppHandle, webview_window: WebviewWindow, name: String) -> Result<LappInfo, String> {
+    require_launcher(webview_window.label(), "terminate_lapp").map_err(reject)?;
+    let lapp = app.state::<State>().lapps.terminate_lapp(&name).await.map_err(reject)?;
+    Ok(lapp.info(&name))
 }
 
 /// Async, since building a window in a synchronous command deadlocks on Windows.
@@ -459,6 +453,7 @@ mod tests {
         assert!(require_launcher(lapp::MAIN_NAME, "get_lapps").is_ok());
 
         assert!(require_launcher("echo", "stop_lapp").is_err());
+        assert!(require_launcher("echo", "terminate_lapp").is_err());
         assert!(require_launcher("echo", "set_lang").is_err());
         assert!(require_launcher("echo", "inspect_lar").is_err());
         assert!(require_launcher("echo", "install_lar").is_err());

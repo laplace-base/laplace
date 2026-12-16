@@ -224,7 +224,7 @@ pub fn run_mobile() {
 
     // What a failed installation of a lapp has left is finished or undone first.
     lapps::install::recover(&[&settings.lapps.back_root, &settings.platform.frontend_assets_root]);
-    let lapps = LappsManager::load(&settings.lapps);
+    let lapps = LappsManager::load(settings.lapps.clone());
 
     start(
         Lang::new(settings.platform.lang, Some(settings.lapps.user_config_path(MAIN_NAME))),
@@ -267,6 +267,7 @@ fn start(lang: Lang, lapps: LappsManager, assets: FsStoredAssets) {
             api::laplace::update_lapp,
             api::laplace::open_lapp,
             api::laplace::stop_lapp,
+            api::laplace::terminate_lapp,
             api::laplace::inspect_lar,
             api::laplace::install_lar,
             api::laplace::removal_info,
