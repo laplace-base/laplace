@@ -117,9 +117,9 @@ impl LappsManager {
         let mut names = read_names(&config_path);
         let known = names.len();
 
-        for name in self.guard().names() {
-            if !names.iter().any(|known| known == name) {
-                names.push(name.to_owned());
+        for name in self.names() {
+            if !names.contains(&name) {
+                names.push(name);
             }
         }
 
@@ -132,10 +132,9 @@ impl LappsManager {
 
     /// The names whose windows may have left data though there is no such lapp any more, sorted.
     pub fn web_data_leftovers(&self) -> Vec<String> {
-        let lapps = self.guard();
         let mut names: Vec<_> = read_names(&self.web_data_config_path())
             .into_iter()
-            .filter(|name| lapp::is_valid_name(name) && !lapp::is_reserved(name) && lapps.lapp(name).is_none())
+            .filter(|name| lapp::is_valid_name(name) && !lapp::is_reserved(name) && self.entry(name).is_none())
             .collect();
         names.sort();
         names.dedup();
@@ -144,7 +143,7 @@ impl LappsManager {
 
     /// Forgets the leftover `name`: its origin is cleaned. A lapp of the registry is not forgotten.
     pub fn forget_web_data(&self, name: &str) {
-        if self.guard().lapp(name).is_some() {
+        if self.entry(name).is_some() {
             return;
         }
 

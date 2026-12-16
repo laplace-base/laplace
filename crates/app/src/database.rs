@@ -2,8 +2,8 @@
 
 use std::fs;
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, PoisonError, RwLock};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Instant;
 
 use anyhow::bail;
@@ -39,47 +39,60 @@ pub fn database_path(data_dir: &Path, path: &Path) -> anyhow::Result<PathBuf> {
 }
 
 /// What interrupts a long SQLite statement, which dropping the call of the backend does not: the
-/// deadline of the current call, if it has one, and the termination of the backend.
-#[derive(Debug, Clone, Default)]
-pub struct CallDeadline {
-    deadline: Arc<RwLock<Option<Instant>>>,
-    terminating: Arc<AtomicBool>,
+/// deadline of the current call, if it has one, and the termination of the backend. Of an actor: its
+/// handle sets the termination, its instances set the deadline of their calls.
+#[derive(Debug)]
+pub struct CallInterrupt {
+    terminating: AtomicBool,
+    /// The deadline in milliseconds since `created`; zero is none.
+    deadline_ms: AtomicU64,
+    created: Instant,
 }
 
-impl CallDeadline {
-    pub fn new(terminating: Arc<AtomicBool>) -> Self {
+impl Default for CallInterrupt {
+    fn default() -> Self {
         Self {
-            deadline: Default::default(),
-            terminating,
+            terminating: AtomicBool::new(false),
+            deadline_ms: AtomicU64::new(0),
+            created: Instant::now(),
         }
     }
+}
 
-    pub fn set(&self, deadline: Option<Instant>) {
-        *self.deadline.write().unwrap_or_else(PoisonError::into_inner) = deadline;
+impl CallInterrupt {
+    pub fn set_deadline(&self, deadline: Option<Instant>) {
+        let deadline_ms = deadline.map_or(0, |deadline| {
+            (deadline.saturating_duration_since(self.created).as_millis() as u64).max(1)
+        });
+        self.deadline_ms.store(deadline_ms, Ordering::Release);
+    }
+
+    pub fn set_terminating(&self, terminating: bool) {
+        self.terminating.store(terminating, Ordering::Release);
+    }
+
+    pub fn is_terminating(&self) -> bool {
+        self.terminating.load(Ordering::Acquire)
     }
 
     fn is_over(&self) -> bool {
-        self.terminating.load(Ordering::Relaxed)
-            || self
-                .deadline
-                .read()
-                .unwrap_or_else(PoisonError::into_inner)
-                .is_some_and(|deadline| Instant::now() >= deadline)
+        let deadline_ms = self.deadline_ms.load(Ordering::Acquire);
+        self.is_terminating() || (deadline_ms > 0 && self.created.elapsed().as_millis() as u64 >= deadline_ms)
     }
 }
 
 /// The database of an instance, opened on its first use.
 pub struct Database {
     path: PathBuf,
-    deadline: CallDeadline,
+    interrupt: Arc<CallInterrupt>,
     connection: Option<Connection>,
 }
 
 impl Database {
-    pub fn new(path: PathBuf, deadline: CallDeadline) -> Self {
+    pub fn new(path: PathBuf, interrupt: Arc<CallInterrupt>) -> Self {
         Self {
             path,
-            deadline,
+            interrupt,
             connection: None,
         }
     }
@@ -97,8 +110,8 @@ impl Database {
         }
 
         let mut connection = Connection::open(&self.path)?;
-        let deadline = self.deadline.clone();
-        connection.progress_handler(PROGRESS_OPS, Some(move || deadline.is_over()))?;
+        let interrupt = self.interrupt.clone();
+        connection.progress_handler(PROGRESS_OPS, Some(move || interrupt.is_over()))?;
 
         Ok(connection)
     }
@@ -228,9 +241,9 @@ mod tests {
 
     #[test]
     fn long_statement_is_interrupted_at_the_deadline() {
-        let deadline = CallDeadline::default();
-        let mut database = Database::new(PathBuf::from(":memory:"), deadline.clone());
-        deadline.set(Some(Instant::now() + Duration::from_millis(100)));
+        let interrupt = Arc::new(CallInterrupt::default());
+        let mut database = Database::new(PathBuf::from(":memory:"), interrupt.clone());
+        interrupt.set_deadline(Some(Instant::now() + Duration::from_millis(100)));
 
         let started = Instant::now();
         let result = query_row(database.connection().unwrap(), ENDLESS, Vec::new());
@@ -241,13 +254,12 @@ mod tests {
 
     #[test]
     fn long_statement_is_interrupted_by_the_termination() {
-        let terminating = Arc::new(AtomicBool::new(false));
-        let mut database = Database::new(PathBuf::from(":memory:"), CallDeadline::new(terminating.clone()));
+        let interrupt = Arc::new(CallInterrupt::default());
+        let mut database = Database::new(PathBuf::from(":memory:"), interrupt.clone());
 
-        let flag = terminating.clone();
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(100));
-            flag.store(true, Ordering::Relaxed);
+            interrupt.set_terminating(true);
         });
         let started = Instant::now();
         let result = query_row(database.connection().unwrap(), ENDLESS, Vec::new());

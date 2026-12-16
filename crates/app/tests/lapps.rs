@@ -144,9 +144,9 @@ async fn lapp_without_user_settings_has_the_initial_ones() {
     let state = fixture.state();
 
     {
-        let lapps = state.lapps();
-        let lapp = lapps.lapp("fresh").unwrap();
-        let user = lapp.user_settings_read();
+        let lapps = &state.lapps;
+        let lapp = lapps.entry("fresh").unwrap();
+        let user = lapp.lapp().user_settings_read();
         assert!(user.enabled());
         assert!(!user.autoload());
     }
@@ -207,7 +207,7 @@ async fn launcher_is_not_a_registered_lapp() {
     let fixture = Fixture::new("launcher").lapp(MAIN_NAME, MANIFEST, true, None);
     let state = fixture.state();
 
-    assert!(state.lapps().lapp(MAIN_NAME).is_none());
+    assert!(state.lapps.entry(MAIN_NAME).is_none());
     assert!(matches!(
         get(&state, MAIN_NAME).await,
         Err(HttpError::Lapp(LappError::NotFound(name))) if name == MAIN_NAME
@@ -244,8 +244,8 @@ async fn lapp_with_unreadable_settings_is_skipped() {
         .lapp("good", MANIFEST, true, None);
     let state = fixture.state();
 
-    assert!(state.lapps().lapp("bad-manifest").is_none());
-    assert!(state.lapps().lapp("bad-user-config").is_none());
+    assert!(state.lapps.entry("bad-manifest").is_none());
+    assert!(state.lapps.entry("bad-user-config").is_none());
     assert!(get(&state, "good").await.is_ok());
 }
 
@@ -355,7 +355,7 @@ async fn window_title_falls_back_to_the_manifest_and_the_name() {
         .lapp("untitled", "[application]\n", true, None);
     let state = fixture.state();
 
-    let title = |name| state.lapps().check_open(name).unwrap().title(name);
+    let title = |name| state.lapps.check_open(name).unwrap().title();
     assert_eq!(title("renamed"), "Mine");
     assert_eq!(title("untitled-user"), "Test");
     assert_eq!(title("untitled"), "untitled");
@@ -366,7 +366,7 @@ async fn vendor_is_not_a_registered_lapp() {
     let fixture = Fixture::new("vendor").lapp(VENDOR_NAME, MANIFEST, true, None);
     let state = fixture.state();
 
-    assert!(state.lapps().lapp(VENDOR_NAME).is_none());
+    assert!(state.lapps.entry(VENDOR_NAME).is_none());
 }
 
 #[tokio::test]
@@ -570,7 +570,7 @@ async fn stop_of_a_busy_backend_is_told_as_stopping_until_it_is_terminated() {
 
     let (looping, ()) = tokio::join!(request(&state, "probe", "loop"), async {
         pause(50).await;
-        let info = state.lapps.stop_lapp("probe").await.unwrap().info("probe");
+        let info = state.lapps.stop_lapp("probe").await.unwrap().info();
         assert!(info.is_stopping && info.is_running);
         assert_eq!(info.back_state, BackState::Busy);
         assert!(
@@ -580,7 +580,7 @@ async fn stop_of_a_busy_backend_is_told_as_stopping_until_it_is_terminated() {
         );
 
         let started = Instant::now();
-        let info = state.lapps.terminate_lapp("probe").await.unwrap().info("probe");
+        let info = state.lapps.terminate_lapp("probe").await.unwrap().info();
         assert!(started.elapsed() < Duration::from_secs(1), "{:?}", started.elapsed());
         assert!(!info.is_stopping && !info.is_running);
         assert_eq!((info.back_state, info.busy_ms), (BackState::Stopped, None));
@@ -1457,13 +1457,13 @@ async fn stop_lapp_stops_the_backend_and_keeps_the_decisions() {
     let state = fixture.state();
 
     assert!(get(&state, "echo").await.is_ok());
-    let before = state.lapps().lapp("echo").unwrap().user_settings_read().clone();
+    let before = state.lapps.entry("echo").unwrap().lapp().user_settings_read().clone();
 
-    let info = state.lapps.stop_lapp("echo").await.unwrap().info("echo");
+    let info = state.lapps.stop_lapp("echo").await.unwrap().info();
     assert!(!info.is_running && info.has_backend);
     assert!(!state.lapps.is_running("echo"));
     assert_eq!(
-        format!("{:?}", state.lapps().lapp("echo").unwrap().user_settings_read()),
+        format!("{:?}", state.lapps.entry("echo").unwrap().lapp().user_settings_read()),
         format!("{before:?}")
     );
     assert!(!fixture.settings().user_config_path("echo").exists());
@@ -1471,7 +1471,7 @@ async fn stop_lapp_stops_the_backend_and_keeps_the_decisions() {
     // The next request starts it anew.
     assert!(get(&state, "echo").await.is_ok());
 
-    let front_only = state.lapps.stop_lapp("front-only").await.unwrap().info("front-only");
+    let front_only = state.lapps.stop_lapp("front-only").await.unwrap().info();
     assert!(!front_only.has_backend && !front_only.is_running);
     assert!(matches!(
         state.lapps.stop_lapp("missing").await,
@@ -1740,9 +1740,10 @@ mod install {
             "one"
         );
         let record = state
-            .lapps()
-            .lapp("echo")
+            .lapps
+            .entry("echo")
             .unwrap()
+            .lapp()
             .user_settings_read()
             .install
             .clone()
@@ -1798,9 +1799,9 @@ mod install {
             .unwrap();
 
         {
-            let lapps = state.lapps();
-            let lapp = lapps.lapp("echo").unwrap();
-            let user = lapp.user_settings_read();
+            let lapps = &state.lapps;
+            let lapp = lapps.entry("echo").unwrap();
+            let user = lapp.lapp().user_settings_read();
             assert!(user.autoload());
             assert_eq!(user.install.as_ref().unwrap().version, "0.2.0");
             // The version the lapp last ran with is for `init`, the installation does not touch it.
@@ -1889,7 +1890,7 @@ mod install {
             state.lapps.remove_lapp(&probe_name, true, &front_root).await.unwrap();
         });
         assert!(is_terminated(&looping), "{looping:?}");
-        assert!(state.lapps().lapp(&probe_name).is_none());
+        assert!(state.lapps.entry(&probe_name).is_none());
         assert!(!settings.back_root.join(&probe_name).exists() && !front_root.join(&probe_name).exists());
         assert!(is_error(&request(&state, &probe_name, "ok").await, |err| matches!(
             err,
@@ -2015,7 +2016,7 @@ mod install {
             state.lapps.remove_lapp(&echo_name, false, front_root).await.unwrap(),
             RemovedData::Kept(data.clone())
         );
-        assert!(state.lapps.guard().lapp(&echo_name).is_none());
+        assert!(state.lapps.entry(&echo_name).is_none());
         assert!(matches!(
             get(&state, &echo_name).await,
             Err(HttpError::Lapp(LappError::NotFound(_)))
@@ -2043,9 +2044,9 @@ mod install {
         assert!(
             !state
                 .lapps
-                .guard()
-                .lapp(&echo_name)
+                .entry(&echo_name)
                 .unwrap()
+                .lapp()
                 .user_settings_read()
                 .autoload()
         );

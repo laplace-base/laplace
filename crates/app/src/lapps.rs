@@ -1,22 +1,19 @@
-use std::mem;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::{Duration, Instant};
 
 use anyhow::bail;
 use laplace_settings::laplace::LappsSettings;
 use laplace_settings::lapp::access::{BackPermission, FrontPermission};
 use laplace_settings::lapp::{BackState, LappInfo, LappManifestSettings, LappUserSettings};
-use tokio::sync::watch;
 use wasmtime::component::{Component, ComponentExportIndex, Instance, Linker};
 use wasmtime::error::Context;
 use wasmtime::{Engine, Store, StoreLimitsBuilder};
 
 use crate::api::http::{Back, BackPre, Request, Response};
-use crate::database;
+use crate::database::{self, CallInterrupt};
 use crate::front::FrontSlot;
-use crate::lapps::actor::ActorHandle;
+use crate::lapps::actor::{BackHandle, BackStatus};
 pub use crate::lapps::error::{LappError, LappResult};
 pub use crate::lapps::manager::LappsManager;
 use crate::outgoing::HttpAccess;
@@ -48,47 +45,83 @@ pub(crate) struct Compiled {
     on_message: Option<ComponentExportIndex>,
 }
 
-/// The actor of a lapp: the owner of its backend.
-#[derive(Clone)]
-pub(crate) enum ActorSlot {
-    /// Not started yet: the lapp has not been called.
-    None,
-
-    Running(ActorHandle),
-
-    /// The lapp is out of the registry, its actor is not started again.
-    Retired,
+/// A lapp of the registry: the lapp and the way to its backend, apart from each other. The actor
+/// of the backend has the lapp but not the entry, so that the senders of the handle are held only
+/// by those who hold the entry: with the last of them gone the queue closes and the actor ends.
+pub struct LappEntry {
+    lapp: Arc<Lapp>,
+    /// The way to the backend, for a lapp that has one.
+    back: Option<BackHandle>,
 }
 
-/// A registered lapp: what is shared of it. Its backend is owned by its actor.
+impl LappEntry {
+    pub(crate) fn new(lapp: Arc<Lapp>, back: Option<BackHandle>) -> Self {
+        Self { lapp, back }
+    }
+
+    pub fn lapp(&self) -> &Arc<Lapp> {
+        &self.lapp
+    }
+
+    pub fn name(&self) -> &str {
+        self.lapp.name()
+    }
+
+    /// The way to the backend of the lapp.
+    pub(crate) fn back(&self) -> LappResult<&BackHandle> {
+        self.back
+            .as_ref()
+            .ok_or_else(|| LappError::NoBackend(self.name().into()))
+    }
+
+    pub(crate) fn back_handle(&self) -> Option<&BackHandle> {
+        self.back.as_ref()
+    }
+
+    /// What the backend is doing, as its actor tells; stopped without a backend.
+    pub fn back_status(&self) -> BackStatus {
+        self.back.as_ref().map(BackHandle::status).unwrap_or_default()
+    }
+
+    /// Whether the backend has an instance, or is getting one.
+    pub fn is_running(&self) -> bool {
+        self.back_status().state != BackState::Stopped
+    }
+
+    /// Whether a stop of the backend waits for the calls before it.
+    pub fn is_stopping(&self) -> bool {
+        self.back_status().stopping
+    }
+
+    pub fn info(&self) -> LappInfo {
+        let user_settings = self.lapp.user_settings_read().clone();
+        let status = self.back_status();
+        LappInfo {
+            name: self.name().into(),
+            manifest_settings: self.lapp.manifest_settings.clone(),
+            has_backend: self.lapp.has_backend(),
+            is_running: status.state != BackState::Stopped,
+            back_state: status.state,
+            busy_ms: status.busy_since.map(|since| since.elapsed().as_millis() as u64),
+            is_stopping: status.stopping,
+            publisher_fingerprint: user_settings
+                .install
+                .as_ref()
+                .and_then(|install| laplace_lar::fingerprint_of_hex(install.publisher.as_deref()?)),
+            user_settings,
+        }
+    }
+}
+
+/// A registered lapp: what is shared of it by the registry and the actor of its backend.
 pub struct Lapp {
+    /// What the author asks for; names the lapp.
     manifest_settings: LappManifestSettings,
     user_settings: RwLock<LappUserSettings>,
     user_config_path: PathBuf,
     back_path: Option<PathBuf>,
     /// The window subscribed to the messages of the backend; it outlives the instances.
     front: FrontSlot,
-    actor: RwLock<ActorSlot>,
-    /// What the backend is doing ([`BackState`]), as its actor tells.
-    back_state: AtomicU8,
-    /// When the call in progress has started, in milliseconds since `created`.
-    busy_since_ms: AtomicU64,
-    created: Instant,
-    /// The stop of the backend that is in the queue of the actor, for those who wait for it.
-    pending_stop: Mutex<Option<watch::Receiver<bool>>>,
-    /// Set while the backend is being terminated: interrupts what dropping the call does not.
-    terminating: Arc<AtomicBool>,
-    /// Set while an update or a removal of the lapp waits for its backend: it takes no requests.
-    closing: AtomicBool,
-}
-
-/// Unsets [`Lapp::closing`] when dropped.
-pub(crate) struct Closing(pub Arc<Lapp>);
-
-impl Drop for Closing {
-    fn drop(&mut self) {
-        self.0.closing.store(false, Ordering::Release);
-    }
 }
 
 impl Lapp {
@@ -104,13 +137,6 @@ impl Lapp {
             user_config_path,
             back_path,
             front: FrontSlot::default(),
-            actor: RwLock::new(ActorSlot::None),
-            back_state: AtomicU8::new(0),
-            busy_since_ms: AtomicU64::new(0),
-            created: Instant::now(),
-            pending_stop: Mutex::new(None),
-            terminating: Default::default(),
-            closing: AtomicBool::new(false),
         }
     }
 
@@ -145,12 +171,16 @@ impl Lapp {
         }
     }
 
+    pub fn name(&self) -> &str {
+        &self.manifest_settings.lapp_name
+    }
+
     /// The title of the lapp window: the user's one, else the manifest one, else the lapp name.
-    pub fn title(&self, name: &str) -> String {
+    pub fn title(&self) -> String {
         [self.user_settings_read().title(), self.manifest_settings.title()]
             .into_iter()
             .find(|title| !title.is_empty())
-            .unwrap_or(name)
+            .unwrap_or(self.name())
             .to_owned()
     }
 
@@ -166,122 +196,12 @@ impl Lapp {
         self.back_path.is_some()
     }
 
-    pub fn back_state(&self) -> BackState {
-        BackState::from_repr(self.back_state.load(Ordering::Acquire)).expect("Unknown back state")
-    }
-
-    /// Told by the actor, before it answers the request that has changed the state.
-    pub(crate) fn set_back_state(&self, state: BackState) {
-        if state == BackState::Busy {
-            let since = self.created.elapsed().as_millis() as u64;
-            self.busy_since_ms.store(since, Ordering::Release);
-        }
-        self.back_state.store(state as u8, Ordering::Release);
-    }
-
-    /// Whether the backend has an instance, or is getting one.
-    pub fn is_running(&self) -> bool {
-        self.back_state() != BackState::Stopped
-    }
-
-    /// How long the call in progress has been running.
-    pub fn busy_time(&self) -> Option<Duration> {
-        (self.back_state() == BackState::Busy).then(|| {
-            let since = Duration::from_millis(self.busy_since_ms.load(Ordering::Acquire));
-            self.created.elapsed().saturating_sub(since)
-        })
-    }
-
-    /// The stop of the backend that waits in the queue of the actor, if there is one.
-    pub(crate) fn pending_stop(&self) -> Option<watch::Receiver<bool>> {
-        let pending = self.pending_stop.lock().unwrap_or_else(PoisonError::into_inner);
-        pending
-            .as_ref()
-            // Dropped without an answer, the stop is not coming: the backend is terminated.
-            .filter(|stopped| !*stopped.borrow() && stopped.has_changed().is_ok())
-            .cloned()
-    }
-
-    pub(crate) fn set_pending_stop(&self, stopped: watch::Receiver<bool>) {
-        *self.pending_stop.lock().unwrap_or_else(PoisonError::into_inner) = Some(stopped);
-    }
-
-    /// Whether a stop of the backend waits for the calls before it.
-    pub fn is_stopping(&self) -> bool {
-        self.pending_stop().is_some()
-    }
-
-    pub(crate) fn terminating(&self) -> &Arc<AtomicBool> {
-        &self.terminating
-    }
-
-    pub(crate) fn is_closing(&self) -> bool {
-        self.closing.load(Ordering::Acquire)
-    }
-
-    /// Closes the lapp for requests until the returned guard is dropped.
-    pub(crate) fn close(self: &Arc<Self>) -> Closing {
-        self.closing.store(true, Ordering::Release);
-        Closing(self.clone())
-    }
-
-    /// The actor of the lapp, started by `start` if it is not running; none for a lapp that is
-    /// closing or out of the registry.
-    pub(crate) fn actor(&self, start: impl FnOnce() -> ActorHandle) -> Option<ActorHandle> {
-        if self.is_closing() {
-            return None;
-        }
-
-        let slot = self.actor.read().unwrap_or_else(PoisonError::into_inner).clone();
-        match slot {
-            ActorSlot::Running(actor) => Some(actor),
-            ActorSlot::Retired => None,
-            ActorSlot::None => {
-                let actor = start();
-                *self.actor.write().unwrap_or_else(PoisonError::into_inner) = ActorSlot::Running(actor.clone());
-                Some(actor)
-            },
-        }
-    }
-
-    /// The actor of the lapp, if it is running.
-    pub(crate) fn running_actor(&self) -> Option<ActorHandle> {
-        match self.actor.read().unwrap_or_else(PoisonError::into_inner).clone() {
-            ActorSlot::Running(actor) => Some(actor),
-            ActorSlot::None | ActorSlot::Retired => None,
-        }
-    }
-
-    /// Lets no actor be started for the lapp any more; whether it has one.
-    pub(crate) fn retire(&self) -> bool {
-        let mut slot = self.actor.write().unwrap_or_else(PoisonError::into_inner);
-        matches!(mem::replace(&mut *slot, ActorSlot::Retired), ActorSlot::Running(_))
-    }
-
-    pub fn info(&self, name: &str) -> LappInfo {
-        let user_settings = self.user_settings_read().clone();
-        LappInfo {
-            name: name.into(),
-            manifest_settings: self.manifest_settings.clone(),
-            has_backend: self.back_path.is_some(),
-            is_running: self.is_running(),
-            back_state: self.back_state(),
-            busy_ms: self.busy_time().map(|time| time.as_millis() as u64),
-            is_stopping: self.is_stopping(),
-            publisher_fingerprint: user_settings
-                .install
-                .as_ref()
-                .and_then(|install| laplace_lar::fingerprint_of_hex(install.publisher.as_deref()?)),
-            user_settings,
-        }
-    }
-
     /// The `Content-Security-Policy` of the window of the lapp, by its current effective permissions.
-    pub fn csp(&self, name: &str) -> String {
+    pub fn csp(&self) -> String {
         let user_settings = self.user_settings_read();
         let permissions = user_settings.effective_permissions(&self.manifest_settings);
         let hosts = user_settings.effective_http_hosts(&self.manifest_settings);
-        crate::csp::policy(name, &permissions, &hosts.front)
+        crate::csp::policy(self.name(), &permissions, &hosts.front)
     }
 
     /// The deadline of a call of the backend, if the user has set one.
@@ -297,7 +217,12 @@ impl Lapp {
     }
 
     /// What a new instance of the backend is given, by the current user settings.
-    pub(crate) fn instance_context(&self, name: &str, data_root: &Path) -> anyhow::Result<InstanceContext> {
+    pub(crate) fn instance_context(
+        &self,
+        data_root: &Path,
+        interrupt: Arc<CallInterrupt>,
+    ) -> anyhow::Result<InstanceContext> {
+        let name = self.name();
         let user_settings = self.user_settings_read();
         let data_dir = user_settings.data_dir(data_root, name);
         let database_path = database::database_path(&data_dir, self.manifest_settings.database().path())?;
@@ -323,7 +248,7 @@ impl Lapp {
             http,
             front: self.front.clone(),
             invoke_back,
-            terminating: self.terminating.clone(),
+            interrupt,
         })
     }
 
@@ -377,7 +302,8 @@ impl Lapp {
     }
 
     // Whether the frontend of the lapp may call its backend.
-    fn check_invoke_back(&self, name: &str) -> LappResult<()> {
+    fn check_invoke_back(&self) -> LappResult<()> {
+        let name = self.name();
         let user_settings = self.user_settings_read();
 
         if !user_settings.enabled() {
@@ -471,10 +397,6 @@ impl LappState {
         })
     }
 
-    pub(crate) fn has_message_handler(&self) -> bool {
-        self.on_message.is_some()
-    }
-
     /// Calls the `on-message` export with a message of the frontend.
     pub(crate) async fn on_message(&mut self, message: &[u8], deadline: Option<Instant>) -> wasmtime::Result<()> {
         let Some(on_message) = self.on_message else {
@@ -511,7 +433,7 @@ impl LappState {
     /// statements, which dropping the call does not interrupt.
     fn start_call(&mut self, deadline: Option<Instant>) {
         self.store.set_epoch_deadline(1);
-        self.store.data().deadline.set(deadline);
+        self.store.data().interrupt.set_deadline(deadline);
     }
 
     pub(crate) async fn http_handle(

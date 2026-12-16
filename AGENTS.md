@@ -28,7 +28,7 @@ lapp's `handler.handle`. The Tauri window *label* is the lapp name — that is h
 | `crates/settings` | `laplace-settings` | `Laplace.toml` (platform), lapp `manifest.toml` and user decision schemas, shared by host and front; file IO behind the `io` feature |
 | `crates/lar` | `laplace-lar` | The lapp archive `.lar` (`docs/lar.md`): reading with checks and limits, ed25519 signing and verifying, unpacking; the `lar` binary (feature `cli`, which alone needs `clap`) makes a key, packs a deployed lapp (`cargo make -e APP_NAME=<name> lar`, key from `LAPLACE_LAR_KEY`) and verifies an archive |
 
-Installing lapps: `crates/app/src/lapps/install.rs` (`inspect_lar`/`install_lar`, directory replacement through `.<name>.tmp` → `.new` → `<name>` with `.prev`, `recover` at startup), launcher dialog in `crates/front/src/add.rs`; removal (`removal_info`/`remove_lapp` in the same host module, dialog in `crates/front/src/remove.rs`) deletes the default data directory only on the user's explicit mark and never a data directory outside of it; what the window of a removed lapp left in the webview profile is cleaned by a host-served page at its origin (`crates/app/src/lapps/webdata.rs`, `crates/app/assets/clean/`), on the user's choice; the registry is `papaya::HashMap<String, Arc<Lapp>>`, whose guard (`LappsGuard`) is for synchronous reads only — asynchronous code clones the `Arc<Lapp>` out (`LappsManager::lapp`). The vendored wingy styles in `webassets/vendor/wingy/style` are a copy of `webassets/style` of the wingy revision in `Cargo.lock` — update them together.
+Installing lapps: `crates/app/src/lapps/install.rs` (`inspect_lar`/`install_lar`, directory replacement through `.<name>.tmp` → `.new` → `<name>` with `.prev`, `recover` at startup), launcher dialog in `crates/front/src/add.rs`; removal (`removal_info`/`remove_lapp` in the same host module, dialog in `crates/front/src/remove.rs`) deletes the default data directory only on the user's explicit mark and never a data directory outside of it; what the window of a removed lapp left in the webview profile is cleaned by a host-served page at its origin (`crates/app/src/lapps/webdata.rs`, `crates/app/assets/clean/`), on the user's choice; the registry is `papaya::HashMap<String, Arc<LappEntry>>`, read through `LappsManager::entry`, which clones the `Arc<LappEntry>` out — no guard of the map is handed out. The vendored wingy styles in `webassets/vendor/wingy/style` are a copy of `webassets/style` of the wingy revision in `Cargo.lock` — update them together.
 | `crates/common-api` | `laplace-common-api` | Serde-able `http::{Request,Response,Header}` shared by host and front |
 | `crates/front-api` | `laplace-front-api` | wasm-side bindings to `window.__TAURI__.core.invoke` |
 | `crates/back-api` | `laplace-back-api` | SDK of lapp backs: `wit_bindgen::generate!` bindings, trait `Lapp` + `export!`, WIT ↔ `http` conversion, `Router` |
@@ -103,18 +103,26 @@ cost of a request and of the epoch yield for a release build.
 
 - Every lapp has an **actor** (`crates/app/src/lapps/actor.rs`, `truba`) that owns its compiled
   component and its instance; nothing else touches them, and there is no lock around them. What
-  reaches a backend is a message in the queue of its actor (`LappMessage`), so `LappsManager` is
+  reaches a backend is a message in the queue of its actor, sent through the `BackHandle` of the
+  lapp (`request`, `send_front`, `start`, `stop`, `terminate`, `close`), so `LappsManager` is
   asynchronous wherever it does (`handle_http`, `request_lapp`, `send_to_back`, `stop_lapp`,
   `terminate_lapp`, `update_lapp`, `install_lar`, `remove_lapp`), and the Tauri commands await it
-  without `spawn_blocking`. `Lapp` is only what is shared: the manifest, the user decisions under an
-  `RwLock`, the front subscriber and the state the actor publishes.
+  without `spawn_blocking`. A registry entry is `LappEntry`: the `Arc<Lapp>` and, apart from it, the
+  `BackHandle`. `Lapp` is only what the registry and the actor share: the manifest (which names
+  the lapp), the user decisions under an `RwLock` and the front subscriber. The actor holds the
+  `Lapp`, never the entry or a handle — that would be a reference cycle, and the actor would not
+  end when the entry is let go. `LappsManager::unregister` still ends it explicitly and at once. The actor is spawned
+  when a lapp with a backend is registered (`LappsManager::register`); its instance starts lazily.
+  What the backend is doing is one value the actor publishes, `BackStatus` in a `watch` channel of
+  the handle — do not add per-lapp flags or locks next to it. The actor takes the instance out for
+  a call and puts it back only after a success.
 - The actors run on **the runtime of the lapps**, a multi-thread tokio runtime owned by
   `LappsManager` (`lapps.runtime_threads`, the number of cores by default), not on the Tauri one.
 - wasmtime is used **asynchronously** (`add_to_linker_async`, `call_async`). Never call a backend
   with the synchronous API from asynchronous code: the synchronous WASI goes through
   `wasmtime_wasi::runtime::in_tokio`, which panics inside a runtime task. A call is interrupted by
   dropping its future; running code gives way at every epoch tick (`lapps.yield_interval_ms`), a
-  SQLite statement is interrupted by its progress handler (`database::CallDeadline`).
+  SQLite statement is interrupted by its progress handler (`database::CallInterrupt`).
 - A call has **no deadline** unless the user gives the lapp one (`application.call_timeout_ms` of
   its decisions). A request waits in the queue for `lapps.queue_timeout_ms` at most (`LappError::Busy`).
 - **`Stop`** is a message of the queue: the calls before it run to their end. **`Terminate`**

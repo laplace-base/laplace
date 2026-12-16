@@ -7,9 +7,8 @@ use tauri::Manager as _;
 
 use crate::assets::{FsStoredAssets, NoAssets};
 use crate::lang::Lang;
-use crate::lapps::manager::LappsGuard;
 use crate::lapps::webdata;
-pub use crate::lapps::{Lapp, LappError, LappResult, LappState, LappsManager};
+pub use crate::lapps::{Lapp, LappEntry, LappError, LappResult, LappState, LappsManager};
 
 #[cfg(target_os = "android")]
 pub mod android;
@@ -50,10 +49,9 @@ impl State {
     pub fn new(lang: Lang, lapps: LappsManager, assets: Arc<FsStoredAssets>) -> Self {
         // The leftovers too: their origins are cleaned through their schemes.
         let schemes = lapps
-            .guard()
             .names()
-            .chain([MAIN_NAME])
-            .map(str::to_owned)
+            .into_iter()
+            .chain([MAIN_NAME.to_owned()])
             .chain(lapps.web_data_leftovers())
             .collect();
 
@@ -67,10 +65,6 @@ impl State {
         }
     }
 
-    pub fn lapps(&self) -> LappsGuard<'_> {
-        self.lapps.guard()
-    }
-
     /// Whether the scheme of the lapp `lapp_name` is still to be registered: true once for a name.
     pub fn claim_scheme(&self, lapp_name: &str) -> bool {
         self.schemes.pin().insert(lapp_name.to_owned())
@@ -80,8 +74,8 @@ impl State {
     /// the launcher, which is not in it and needs nothing external. None for any other name — a
     /// removed lapp, whose scheme is still registered.
     pub fn window_csp(&self, lapp_name: &str) -> Option<String> {
-        match self.lapps().lapp(lapp_name) {
-            Some(lapp) => Some(lapp.csp(lapp_name)),
+        match self.lapps.entry(lapp_name) {
+            Some(lapp) => Some(lapp.lapp().csp()),
             None if lapp_name == MAIN_NAME => {
                 Some(csp::policy(lapp_name, &Default::default(), &EffectiveHosts::default()))
             },
@@ -112,9 +106,9 @@ impl State {
                 // clears what a window has kept at the origin and goes on to the start page.
                 if path == assets::START_PAGE
                     && self
-                        .lapps()
-                        .lapp(lapp_name)
-                        .is_some_and(|lapp| lapp.take_clean_web_data())
+                        .lapps
+                        .entry(lapp_name)
+                        .is_some_and(|lapp| lapp.lapp().take_clean_web_data())
                 {
                     log::info!("The window of lapp '{lapp_name}' clears the data of its origin first");
                     return webdata::page(&csp, true);

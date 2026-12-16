@@ -83,8 +83,7 @@ impl LappsManager {
             return String::new();
         }
 
-        let lapps = self.guard();
-        let taken = lapps.names().collect::<Vec<_>>();
+        let taken = self.names();
         (1..)
             .map(|n| {
                 if n == 1 {
@@ -93,7 +92,7 @@ impl LappsManager {
                     format!("{proposed}-{n}")
                 }
             })
-            .find(|name| !taken.contains(&name.as_str()))
+            .find(|name| !taken.contains(name))
             .expect("a free name")
     }
 
@@ -150,7 +149,7 @@ impl LappsManager {
                 if !lapp::is_valid_name(name) || lapp::is_reserved(name) {
                     return Err(install_error(format!("'{name}' cannot name a lapp")));
                 }
-                if self.lapp(name).is_some() || self.settings().back_root.join(name).exists() {
+                if self.entry(name).is_some() || self.settings().back_root.join(name).exists() {
                     return Err(install_error(format!("the name '{name}' is taken")));
                 }
                 (name, false)
@@ -159,9 +158,9 @@ impl LappsManager {
 
         // The backend of an updated lapp stops before anything changes on the disk, and stays
         // stopped until the new one is registered: a running one would keep the old component.
-        let installed = self.lapp(name).filter(|_| is_update);
+        let installed = self.entry(name).filter(|_| is_update);
         let _closing = match &installed {
-            Some(lapp) => Some(self.close(name, lapp).await?),
+            Some(lapp) => self.close(lapp).await?,
             None => None,
         };
 
@@ -182,7 +181,7 @@ impl LappsManager {
         // lapp of the name has left.
         let config_path = self.settings().user_config_path(name);
         let mut user_settings = match &installed {
-            Some(lapp) => lapp.user_settings_read().clone(),
+            Some(lapp) => lapp.lapp().user_settings_read().clone(),
             _ => {
                 // The window of a new lapp clears the data of its origin on its first page only if
                 // the user has said so.
@@ -212,7 +211,7 @@ impl LappsManager {
                 error,
             })?;
 
-        let info = self.register(name)?.info(name);
+        let info = self.register(name)?.info();
         self.remember_web_data();
         Ok(info)
     }
@@ -279,8 +278,7 @@ impl LappsManager {
         let default_data_dir = self.settings().data_root.join(name);
         let has_default_data = has_entries(&default_data_dir);
 
-        let lapps = self.guard();
-        let Some(lapp) = lapps.lapp(name) else {
+        let Some(lapp) = self.entry(name) else {
             return if self.lapp_paths(name, front_root).iter().any(|path| path.exists()) {
                 Ok(RemovalInfo {
                     name: name.into(),
@@ -296,7 +294,7 @@ impl LappsManager {
             };
         };
 
-        let info = lapp.info(name);
+        let info = lapp.info();
         // Outside of the default directory: absolute, or relative through `..` — by where the paths
         // lead, not by how they are written.
         let data_dir = resolved(&info.user_settings.data_dir(&self.settings().data_root, name));
@@ -320,10 +318,10 @@ impl LappsManager {
     /// The data in its default data directory is removed only with `remove_data`; a data directory
     /// outside of the default one is never touched. A name that is not in the registry is removed
     /// too, if a failed removal has left something of it.
-    pub async fn remove_lapp(&self, name: &String, remove_data: bool, front_root: &Path) -> LappResult<RemovedData> {
+    pub async fn remove_lapp(&self, name: &str, remove_data: bool, front_root: &Path) -> LappResult<RemovedData> {
         let info = self.removal_info(name, front_root)?;
-        if let Some(lapp) = self.lapp(name) {
-            let _closing = self.close(name, &lapp).await?;
+        if let Some(lapp) = self.entry(name) {
+            let _closing = self.close(&lapp).await?;
             self.unregister(name).await;
         }
 

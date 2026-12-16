@@ -62,7 +62,7 @@ pub async fn update_lapp(
 ) -> Result<LappInfo, String> {
     require_launcher(webview_window.label(), "update_lapp").map_err(reject)?;
     let (lapp, updated) = app.state::<State>().lapps.update_lapp(query).await.map_err(reject)?;
-    let lapp_info = lapp.info(&updated.lapp_name);
+    let lapp_info = lapp.info();
 
     // The policy of a page is fixed when it loads, so an open window takes the new one on reload.
     let changes_csp = updated.changes_hosts_of(LappSide::Front)
@@ -142,7 +142,7 @@ pub async fn install_lar(
         && clean_web_data
         && lapp::is_valid_name(name)
         && !lapp::is_reserved(name)
-        && app.state::<State>().lapps().lapp(name).is_none()
+        && app.state::<State>().lapps.entry(name).is_none()
     {
         clean_origin(&app, name).await.map_err(|err| {
             reject(format!(
@@ -246,7 +246,7 @@ const CLEAN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 /// `web_data_cleaned`. The name is forgotten as a leftover only if everything is cleared.
 async fn clean_origin(app: &AppHandle, name: &str) -> Result<(), String> {
     let state = app.state::<State>();
-    if !lapp::is_valid_name(name) || lapp::is_reserved(name) || state.lapps().lapp(name).is_some() {
+    if !lapp::is_valid_name(name) || lapp::is_reserved(name) || state.lapps.entry(name).is_some() {
         return Err(format!("'{name}' is not a removed lapp"));
     }
     // The scheme of a lapp removed by hand while the platform ran is not there yet.
@@ -339,7 +339,7 @@ pub async fn clean_web_data(app: AppHandle, webview_window: WebviewWindow, name:
 pub async fn stop_lapp(app: AppHandle, webview_window: WebviewWindow, name: String) -> Result<LappInfo, String> {
     require_launcher(webview_window.label(), "stop_lapp").map_err(reject)?;
     let lapp = app.state::<State>().lapps.stop_lapp(&name).await.map_err(reject)?;
-    Ok(lapp.info(&name))
+    Ok(lapp.info())
 }
 
 /// Stops the backend of the lapp `name` at once, interrupting its call in progress.
@@ -347,7 +347,7 @@ pub async fn stop_lapp(app: AppHandle, webview_window: WebviewWindow, name: Stri
 pub async fn terminate_lapp(app: AppHandle, webview_window: WebviewWindow, name: String) -> Result<LappInfo, String> {
     require_launcher(webview_window.label(), "terminate_lapp").map_err(reject)?;
     let lapp = app.state::<State>().lapps.terminate_lapp(&name).await.map_err(reject)?;
-    Ok(lapp.info(&name))
+    Ok(lapp.info())
 }
 
 /// Async, since building a window in a synchronous command deadlocks on Windows.
@@ -360,7 +360,7 @@ pub async fn open_lapp(
 ) -> Result<(), String> {
     require_launcher(webview_window.label(), "open_lapp").map_err(reject)?;
     log::debug!("Open lapp: {name}");
-    let title = state.lapps().check_open(name).map_err(reject)?.title(name);
+    let title = state.lapps.check_open(name).map_err(reject)?.title();
 
     // The window label is the lapp name — that is what `handle_http` routes by — so a lapp has a
     // single window, and opening it again raises the one that is there instead of failing on the

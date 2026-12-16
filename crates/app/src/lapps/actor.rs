@@ -1,11 +1,13 @@
 //! The actor of a lapp: the owner of its backend. Everything that calls the backend is a message in
-//! its queue, so the calls of a lapp go one by one and the backend needs no lock.
+//! its queue, so the calls of a lapp go one by one and the backend needs no lock. The others reach
+//! the actor through its [`BackHandle`], and learn what the backend is doing from the status the
+//! actor publishes.
 //!
 //! A call of the backend is a future the actor waits for together with the termination signal and
 //! the deadline of the call, if the lapp has one: dropping the future is what interrupts the call.
 
 use std::any::Any;
-use std::future;
+use std::future::{self, Future};
 use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -16,12 +18,14 @@ use anyhow::anyhow;
 use futures::FutureExt;
 use laplace_settings::lapp::BackState;
 use tokio::runtime::Handle;
+use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::{mpsc, oneshot, watch};
 use truba::{Context, Message, MpscChannel, Reply, SpawnOptions};
 use wasmtime::Engine;
 use wasmtime::component::Linker;
 
 use crate::api::http::{Request, Response};
+use crate::database::CallInterrupt;
 use crate::lapps::{Compiled, Lapp, LappError, LappResult, LappState, compile};
 use crate::wasi::WasiStates;
 
@@ -36,45 +40,61 @@ pub struct BackWasm {
     pub long_call: Duration,
 }
 
+/// What the backend of a lapp is doing and what is asked of it: told by its actor, but for the
+/// two requests, which those who ask set through the [`BackHandle`].
+#[derive(Debug, Default, Clone, Copy)]
+pub struct BackStatus {
+    pub state: BackState,
+
+    /// When the call in progress has started.
+    pub busy_since: Option<Instant>,
+
+    /// A stop is in the queue of the actor, behind the calls before it.
+    pub stopping: bool,
+
+    /// An update or a removal of the lapp waits for the backend: it takes no requests.
+    pub closed: bool,
+}
+
 /// Whether a request is still waited for in the queue: taken by the actor when it gets to the
 /// request, or by its sender when the request has waited too long — by one of them only.
 #[derive(Clone, Default)]
-pub struct Claim(Arc<AtomicBool>);
+struct Claim(Arc<AtomicBool>);
 
 impl Claim {
     /// True for the first to take it.
-    pub fn take(&self) -> bool {
+    fn take(&self) -> bool {
         !self.0.swap(true, Ordering::AcqRel)
     }
 }
 
 /// What is asked of the backend of a lapp, in the order of the asking.
-pub enum LappMessage {
+enum LappMessage {
     /// A request for `handler.handle`.
     Http {
         request: Request,
         claim: Claim,
-        reply: oneshot::Sender<LappResult<Response>>,
+        reply_sender: oneshot::Sender<LappResult<Response>>,
     },
 
     /// A message of the frontend for `front-handler.on-message`.
     Front {
         message: Vec<u8>,
         claim: Claim,
-        reply: oneshot::Sender<LappResult<()>>,
+        reply_sender: oneshot::Sender<LappResult<()>>,
     },
 
     /// Starts the backend, if it is not running.
     Start {
-        reply: Option<oneshot::Sender<LappResult<()>>>,
+        reply_sender: Option<oneshot::Sender<LappResult<()>>>,
     },
 
     /// Stops the backend after everything that is in the queue before.
-    Stop { stopped: watch::Sender<bool> },
+    Stop,
 }
 
 /// How many messages wait in the queue of a lapp: one more is refused, the lapp is busy.
-pub const QUEUE_CAPACITY: usize = 64;
+pub const QUEUE_CAPACITY: usize = 128;
 
 impl Message for LappMessage {
     type Channel = MpscChannel<Self>;
@@ -83,33 +103,37 @@ impl Message for LappMessage {
 }
 
 impl LappMessage {
-    /// Answers the message that is not handled with `error`; a stop is done either way.
+    /// Answers the message that is not handled with `error`.
     fn refuse(self, error: impl FnOnce() -> LappError) {
         match self {
-            Self::Http { claim, reply, .. } => {
+            Self::Http {
+                claim, reply_sender, ..
+            } => {
                 if claim.take() {
-                    reply.reply(Err(error()));
+                    reply_sender.reply(Err(error()));
                 }
             },
-            Self::Front { claim, reply, .. } => {
+            Self::Front {
+                claim, reply_sender, ..
+            } => {
                 if claim.take() {
-                    reply.reply(Err(error()));
+                    reply_sender.reply(Err(error()));
                 }
             },
-            Self::Start { reply } => {
-                if let Some(reply) = reply {
-                    reply.reply(Err(error()));
+            Self::Start { reply_sender } => {
+                if let Some(reply_sender) = reply_sender {
+                    reply_sender.reply(Err(error()));
                 }
             },
-            Self::Stop { stopped } => drop(stopped.send(true)),
+            Self::Stop => {},
         }
     }
 }
 
 /// Stops the backend at once, past the queue: the call in progress is dropped and the queue is
 /// refused.
-pub struct Terminate {
-    pub reply: oneshot::Sender<()>,
+struct Terminate {
+    reply_sender: oneshot::Sender<()>,
 }
 
 impl Message for Terminate {
@@ -118,80 +142,266 @@ impl Message for Terminate {
     const CAPACITY: usize = 4;
 }
 
-/// The senders of the actor of a lapp.
+/// Opens the backend for requests again when dropped ([`BackHandle::close`]).
+pub struct Closing(watch::Sender<BackStatus>);
+
+impl Drop for Closing {
+    fn drop(&mut self) {
+        self.0.send_modify(|status| status.closed = false);
+    }
+}
+
+/// The way to the backend of a lapp: the senders of its actor and the status the actor publishes.
 #[derive(Clone)]
-pub struct ActorHandle {
-    pub messages: mpsc::Sender<LappMessage>,
-    pub terminate: mpsc::Sender<Terminate>,
+pub struct BackHandle {
+    name: Arc<str>,
+    messages: mpsc::Sender<LappMessage>,
+    terminate: mpsc::Sender<Terminate>,
+    status: watch::Sender<BackStatus>,
+    interrupt: Arc<CallInterrupt>,
 }
 
-enum Work {
-    Start,
-    Http(Request),
-    Front(Vec<u8>),
+impl BackHandle {
+    pub fn status(&self) -> BackStatus {
+        *self.status.borrow()
+    }
+
+    fn stopping_error(&self) -> LappError {
+        LappError::Stopping(self.name.as_ref().into())
+    }
+
+    /// Puts `message` into the queue of the actor, if there is room and the backend takes requests.
+    fn send(&self, message: LappMessage) -> LappResult<()> {
+        if self.status().closed {
+            return Err(self.stopping_error());
+        }
+        self.messages.try_send(message).map_err(|err| match err {
+            TrySendError::Full(_) => LappError::Busy(self.name.as_ref().into()),
+            TrySendError::Closed(_) => self.stopping_error(),
+        })
+    }
+
+    /// Asks the backend and waits for the answer. A request the backend has not got to in
+    /// `queue_timeout` is taken back; one it has started is waited for to its end.
+    async fn ask<R>(
+        &self,
+        queue_timeout: Duration,
+        make: impl FnOnce(Claim, oneshot::Sender<LappResult<R>>) -> LappMessage,
+    ) -> LappResult<R> {
+        let claim = Claim::default();
+        let (reply_sender, mut answer) = oneshot::channel();
+        self.send(make(claim.clone(), reply_sender))?;
+
+        let answer = match tokio::time::timeout(queue_timeout, &mut answer).await {
+            Ok(answer) => answer,
+            Err(_) if claim.take() => return Err(LappError::Busy(self.name.as_ref().into())),
+            Err(_) => answer.await,
+        };
+        answer.unwrap_or_else(|_| Err(self.stopping_error()))
+    }
+
+    /// Calls `handle` of the backend, starting it if needed.
+    pub async fn request(&self, request: Request, queue_timeout: Duration) -> LappResult<Response> {
+        self.ask(queue_timeout, |claim, reply_sender| LappMessage::Http {
+            request,
+            claim,
+            reply_sender,
+        })
+        .await
+    }
+
+    /// Calls `on-message` of the backend, starting it if needed.
+    pub async fn send_front(&self, message: Vec<u8>, queue_timeout: Duration) -> LappResult<()> {
+        self.ask(queue_timeout, |claim, reply| LappMessage::Front {
+            message,
+            claim,
+            reply_sender: reply,
+        })
+        .await
+    }
+
+    /// Starts the backend, if it is not running, and waits for it.
+    pub async fn start(&self) -> LappResult<()> {
+        let (reply_sender, answer) = oneshot::channel();
+        self.send(LappMessage::Start {
+            reply_sender: Some(reply_sender),
+        })?;
+        answer.await.unwrap_or_else(|_| Err(self.stopping_error()))
+    }
+
+    /// Tells the backend to start, without waiting for it: a failure goes to the log.
+    pub fn start_in_background(&self) -> LappResult<()> {
+        self.send(LappMessage::Start { reply_sender: None })
+    }
+
+    /// Stops the backend after the calls that are in its queue; whether it has stopped in `wait`.
+    /// If not, the stop stays in the queue, and the next asking waits for the same one.
+    pub async fn stop(&self, wait: Duration) -> bool {
+        let asked = self
+            .status
+            .send_if_modified(|status| !std::mem::replace(&mut status.stopping, true));
+        if asked {
+            let (messages, status) = (self.messages.clone(), self.status.clone());
+            // A stop is not refused by a full queue: it waits for room, whoever has asked for it.
+            tokio::spawn(async move {
+                if messages.send(LappMessage::Stop).await.is_err() {
+                    status.send_modify(|status| status.stopping = false);
+                }
+            });
+        }
+
+        let mut status = self.status.subscribe();
+        tokio::time::timeout(wait, status.wait_for(|status| !status.stopping))
+            .await
+            .is_ok()
+    }
+
+    /// Stops the backend at once: its call in progress is interrupted, and the requests in its
+    /// queue are refused.
+    pub async fn terminate(&self) {
+        let (terminate, interrupt) = (self.terminate.clone(), self.interrupt.clone());
+        // A task of its own: the flag and the signal go together even if the caller is gone.
+        let terminated = tokio::spawn(async move {
+            // Interrupts what dropping the call does not: a database statement.
+            interrupt.set_terminating(true);
+            let (reply_sender, answer) = oneshot::channel();
+            if terminate.send(Terminate { reply_sender }).await.is_err() || answer.await.is_err() {
+                interrupt.set_terminating(false);
+            }
+        });
+        terminated.await.ok();
+    }
+
+    /// Closes the backend for requests until the returned guard is dropped: for an update or a
+    /// removal of the lapp, so that nothing starts the backend anew behind its stop.
+    pub fn close(&self) -> Closing {
+        self.status.send_modify(|status| status.closed = true);
+        Closing(self.status.clone())
+    }
 }
 
-enum Done {
-    Started,
-    Response(Response),
-    Sent,
+/// What the actor of a lapp receives from: made with its [`BackHandle`].
+pub struct BackInputs {
+    messages: mpsc::Receiver<LappMessage>,
+    terminate: mpsc::Receiver<Terminate>,
 }
 
-struct LappActor {
+/// The handle of the backend of the lapp `name` and the inputs of its actor, which is yet to be
+/// started ([`spawn`]).
+pub fn channels(ctx: &Context<String>, name: &str) -> (BackHandle, BackInputs) {
+    let actor_id = name.to_owned();
+    let handle = BackHandle {
+        name: name.into(),
+        messages: ctx.actor_sender::<LappMessage>(actor_id.clone()),
+        terminate: ctx.actor_sender::<Terminate>(actor_id.clone()),
+        status: watch::Sender::new(BackStatus::default()),
+        interrupt: Default::default(),
+    };
+    let inputs = BackInputs {
+        messages: ctx.actor_receiver::<LappMessage>(actor_id.clone()),
+        terminate: ctx.actor_receiver::<Terminate>(actor_id.clone()),
+    };
+    // The context keeps a sender of every channel it has made. Taken out of it, the queue is held
+    // by the handle alone, and closes when the last handle is gone.
+    ctx.extract_actor_channel::<LappMessage>(&actor_id);
+    ctx.extract_actor_channel::<Terminate>(&actor_id);
+    (handle, inputs)
+}
+
+/// Why a piece of work of the backend has not come to its end.
+enum Interrupt {
+    Terminated(Terminate),
+    TimedOut,
+    Panicked(String),
+}
+
+/// The deadline of a piece of work: the timeout of the lapp and when it is over.
+type Deadline = Option<(Duration, Instant)>;
+
+/// What the actor works with besides the backend itself. Apart from the backend, since a call
+/// borrows this while the instance is out of the actor.
+struct BackEnv {
     name: String,
     lapp: Arc<Lapp>,
-    back: Arc<BackWasm>,
+    wasm: Arc<BackWasm>,
+    status: watch::Sender<BackStatus>,
+    interrupt: Arc<CallInterrupt>,
+}
+
+struct BackActor {
+    env: BackEnv,
     compiled: Option<Compiled>,
+    /// Taken for the time of a call and put back only if the call is a success: a component is
+    /// not entered again after a trap, and an interrupted call leaves nothing to enter.
     instance: Option<LappState>,
 }
 
-/// Starts the actor of the lapp `name` on `runtime`.
-pub fn spawn(ctx: &Context<String>, runtime: &Handle, name: &str, lapp: Arc<Lapp>, back: Arc<BackWasm>) -> ActorHandle {
-    let actor_id = name.to_owned();
-    let handle = ActorHandle {
-        messages: ctx.actor_sender::<LappMessage>(actor_id.clone()),
-        terminate: ctx.actor_sender::<Terminate>(actor_id.clone()),
-    };
-    let mut messages_in = ctx.actor_receiver::<LappMessage>(actor_id.clone());
-    let mut terminate_in = ctx.actor_receiver::<Terminate>(actor_id.clone());
-    let mut actor = LappActor {
-        name: actor_id.clone(),
-        lapp,
-        back,
+/// Starts the actor of the backend of `lapp` on `runtime`, with the inputs of `handle`. The actor
+/// has no handle of its own: it ends when it is stopped by its name, or when the last handle of
+/// its backend is gone.
+pub fn spawn(
+    ctx: &Context<String>,
+    runtime: &Handle,
+    lapp: Arc<Lapp>,
+    handle: &BackHandle,
+    inputs: BackInputs,
+    wasm: Arc<BackWasm>,
+) {
+    let actor_id = lapp.name().to_owned();
+    let mut actor = BackActor {
+        env: BackEnv {
+            name: actor_id.clone(),
+            status: handle.status.clone(),
+            interrupt: handle.interrupt.clone(),
+            lapp,
+            wasm,
+        },
         compiled: None,
         instance: None,
     };
-    let options = SpawnOptions::new().name(format!("lapp {name}")).on(runtime.clone());
+    let BackInputs {
+        messages: mut messages_in,
+        terminate: mut terminate_in,
+    } = inputs;
+    let options = SpawnOptions::new().name(format!("lapp {actor_id}")).on(runtime.clone());
     let ctx = ctx.clone();
 
     truba::spawn_actor_event_loop!(ctx, actor_id, with options, {
         Some(terminate) = terminate_in.recv() => actor.terminate(terminate, &mut messages_in),
-        Some(message) = messages_in.recv() => {
+        message = messages_in.recv() => {
+            // Nobody holds the handle of the backend any more.
+            let Some(message) = message else {
+                log::debug!("The actor of lapp '{}' is left without its handle", actor.env.name);
+                break;
+            };
             if let Some(terminate) = actor.handle(message, &mut terminate_in).await {
                 actor.terminate(terminate, &mut messages_in);
             }
         },
     });
-    handle
 }
 
-impl LappActor {
+impl BackActor {
     fn stop(&mut self) {
         if self.instance.take().is_some() {
-            log::debug!("Stop lapp '{}'", self.name);
+            log::debug!("Stop lapp '{}'", self.env.name);
         }
-        self.lapp.set_back_state(BackState::Stopped);
+        self.env.status.send_modify(|status| {
+            status.state = BackState::Stopped;
+            status.busy_since = None;
+            status.stopping = false;
+        });
     }
 
     /// Drops the backend and refuses everything that is in the queue.
     fn terminate(&mut self, terminate: Terminate, messages_in: &mut mpsc::Receiver<LappMessage>) {
-        log::warn!("Terminate lapp '{}'", self.name);
-        self.stop();
+        log::warn!("Terminate lapp '{}'", self.env.name);
         while let Ok(message) = messages_in.try_recv() {
-            message.refuse(|| LappError::Terminated(self.name.clone()));
+            message.refuse(|| LappError::Terminated(self.env.name.clone()));
         }
-        self.lapp.terminating().store(false, Ordering::Release);
-        terminate.reply.reply(());
+        self.stop();
+        self.env.interrupt.set_terminating(false);
+        terminate.reply_sender.reply(());
     }
 
     /// Handles a message of the queue; a termination that has come meanwhile is handed back.
@@ -201,47 +411,71 @@ impl LappActor {
         terminate_in: &mut mpsc::Receiver<Terminate>,
     ) -> Option<Terminate> {
         // An update or a removal of the lapp waits for the backend to stop: nothing starts it.
-        if self.lapp.is_closing() && !matches!(message, LappMessage::Stop { .. }) {
-            message.refuse(|| LappError::Stopping(self.name.clone()));
+        if self.env.status.borrow().closed && !matches!(message, LappMessage::Stop) {
+            message.refuse(|| LappError::Stopping(self.env.name.clone()));
             return None;
         }
 
         match message {
-            LappMessage::Stop { stopped } => {
+            LappMessage::Stop => {
                 self.stop();
-                stopped.send(true).ok();
                 None
             },
-            LappMessage::Start { reply } => {
-                let result = self.run(Work::Start, terminate_in).await;
-                let (result, terminate) = self.split(result);
-                match (reply, result.map(drop)) {
+            LappMessage::Start { reply_sender: reply } => {
+                let started = self.started(terminate_in).await.map(|started| {
+                    started.map(|state| {
+                        self.instance = Some(state);
+                        self.env.set_state(BackState::Running);
+                    })
+                });
+                let (result, terminate) = self.split(started);
+                match (reply, result) {
                     (Some(reply), result) => drop(reply.reply(result)),
                     (None, Err(err)) => log::error!("{err}"),
                     (None, Ok(())) => {},
                 }
                 terminate
             },
-            LappMessage::Http { request, claim, reply } => {
+            LappMessage::Http {
+                request,
+                claim,
+                reply_sender: reply,
+            } => {
                 // The sender has given up on the request, or is gone.
                 if !claim.take() || reply.is_closed() {
                     return None;
                 }
-                let result = self.run(Work::Http(request), terminate_in).await;
-                let (result, terminate) = self.split(result);
-                reply.reply(result.map(|done| match done {
-                    Done::Response(response) => response,
-                    Done::Started | Done::Sent => unreachable!("a request is answered with a response"),
-                }));
+                let called = self
+                    .call(terminate_in, async |state, deadline| {
+                        state.http_handle(&request, deadline).await
+                    })
+                    .await;
+                let (result, terminate) = self.split(called);
+                reply.reply(result);
                 terminate
             },
-            LappMessage::Front { message, claim, reply } => {
+            LappMessage::Front {
+                message,
+                claim,
+                reply_sender: reply,
+            } => {
                 if !claim.take() || reply.is_closed() {
                     return None;
                 }
-                let result = self.run(Work::Front(message), terminate_in).await;
-                let (result, terminate) = self.split(result);
-                reply.reply(result.map(drop));
+                // Known by the compiled backend: no instance is started to learn it.
+                let has_handler = self.compile().await.map(|compiled| compiled.on_message.is_some());
+                let called = match has_handler {
+                    Ok(true) => {
+                        self.call(terminate_in, async |state, deadline| {
+                            state.on_message(&message, deadline).await
+                        })
+                        .await
+                    },
+                    Ok(false) => Ok(Err(LappError::NoMessageHandler(self.env.name.clone()))),
+                    Err(err) => Ok(Err(err)),
+                };
+                let (result, terminate) = self.split(called);
+                reply.reply(result);
                 terminate
             },
         }
@@ -250,206 +484,208 @@ impl LappActor {
     fn split<T>(&self, result: Result<LappResult<T>, Terminate>) -> (LappResult<T>, Option<Terminate>) {
         match result {
             Ok(result) => (result, None),
-            Err(terminate) => (Err(LappError::Terminated(self.name.clone())), Some(terminate)),
+            Err(terminate) => (Err(LappError::Terminated(self.env.name.clone())), Some(terminate)),
         }
     }
 
-    /// Does `work`, starting the backend first if it is not running. The start and the call are
-    /// each waited for with the termination and their own deadline; the state of the backend is
-    /// told before the result is.
-    async fn run(
+    /// Calls the backend, starting it first if it is not running. The start and the call are each
+    /// waited for with the termination and their own deadline; the state of the backend is told
+    /// before the result is.
+    async fn call<T>(
         &mut self,
-        work: Work,
         terminate_in: &mut mpsc::Receiver<Terminate>,
-    ) -> Result<LappResult<Done>, Terminate> {
-        let mut result = Ok(Done::Started);
-
-        if self.instance.is_none() {
-            self.lapp.set_back_state(BackState::Starting);
-            result = match self.compile().await {
-                Ok(()) => self.interruptible(Work::Start, terminate_in).await?,
-                Err(err) => Err(err),
-            };
-        }
-        if result.is_ok() && !matches!(work, Work::Start) {
-            self.lapp.set_back_state(BackState::Busy);
-            result = self.interruptible(work, terminate_in).await?;
-        }
-
-        self.lapp.set_back_state(if self.instance.is_some() {
-            BackState::Running
-        } else {
-            BackState::Stopped
-        });
-        Ok(result)
-    }
-
-    /// Compiles the backend on the first start; a failure is not kept.
-    async fn compile(&mut self) -> LappResult<()> {
-        if self.compiled.is_some() {
-            return Ok(());
-        }
-        log::debug!("Compile lapp '{}'", self.name);
-
-        let start_error = |error| LappError::Start {
-            name: self.name.clone(),
-            error,
+        call: impl AsyncFnOnce(&mut LappState, Option<Instant>) -> wasmtime::Result<T>,
+    ) -> Result<LappResult<T>, Terminate> {
+        let mut state = match self.started(terminate_in).await? {
+            Ok(state) => state,
+            Err(err) => return Ok(Err(err)),
         };
-        let back_path = self
-            .lapp
-            .back_path()
-            .ok_or_else(|| LappError::NoBackend(self.name.clone()))?
-            .to_owned();
-        let back = self.back.clone();
-        let compiled = tokio::task::spawn_blocking(move || compile(&back.engine, &back.linker, &back_path))
-            .await
-            .map_err(|err| start_error(anyhow!("The compilation has failed: {err}")))?
-            .map_err(start_error)?;
 
-        self.compiled = Some(compiled);
-        Ok(())
+        let env = &self.env;
+        env.set_state(BackState::Busy);
+        let deadline = env.deadline();
+        let call = async {
+            call(&mut state, deadline.map(|(_, at)| at))
+                .await
+                .map_err(|err| env.handle_error(err))
+        };
+        let called = env.interruptible(terminate_in, deadline, call).await;
+        if called.is_err() {
+            log::debug!("Stop lapp '{}' after a failed call", self.env.name);
+        }
+
+        self.instance = called.as_ref().is_ok_and(|result| result.is_ok()).then_some(state);
+        if self.instance.is_some() {
+            self.env.set_state(BackState::Running);
+        }
+        called
     }
 
-    /// Waits for `work` together with the termination and the deadline of the lapp, if it has one.
-    /// Interrupted work is dropped where it is, and the backend with it.
-    async fn interruptible(
+    /// The instance of the backend, taken out of the actor: the one that is running, or a new one.
+    async fn started(
         &mut self,
-        work: Work,
         terminate_in: &mut mpsc::Receiver<Terminate>,
-    ) -> Result<LappResult<Done>, Terminate> {
-        let timeout = self.lapp.call_timeout();
-        let deadline = timeout.map(|timeout| Instant::now() + timeout);
-        let long_call = tokio::time::sleep(self.back.long_call);
-        tokio::pin!(long_call);
-        let name = self.name.clone();
-        let long = self.back.long_call;
-
-        let outcome = {
-            let work = AssertUnwindSafe(self.work(work, deadline)).catch_unwind();
-            tokio::pin!(work);
-            let timed_out = async {
-                match deadline {
-                    Some(deadline) => tokio::time::sleep_until(deadline.into()).await,
-                    None => future::pending().await,
-                }
-            };
-            tokio::pin!(timed_out);
-
-            loop {
-                tokio::select! {
-                    biased;
-                    Some(terminate) = terminate_in.recv() => break Outcome::Terminated(terminate),
-                    () = &mut timed_out => break Outcome::TimedOut,
-                    result = &mut work => break Outcome::Done(result),
-                    () = &mut long_call, if !long_call.is_elapsed() => {
-                        log::warn!("A call of lapp '{name}' runs for more than {long:?}");
-                    },
-                }
-            }
-        };
-
-        // The termination has interrupted a database statement and the call has gone on to its
-        // end: it is terminated all the same, the signal is on its way.
-        let outcome = match outcome {
-            Outcome::Done(_) if self.lapp.terminating().load(Ordering::Acquire) => match terminate_in.recv().await {
-                Some(terminate) => Outcome::Terminated(terminate),
-                None => outcome,
-            },
-            outcome => outcome,
-        };
-
-        match outcome {
-            Outcome::Done(Ok(result)) => Ok(result),
-            Outcome::Done(Err(panic)) => {
-                self.instance = None;
-                Ok(Err(LappError::Handle {
-                    name: self.name.clone(),
-                    error: wasmtime::Error::msg(format!("the host has panicked: {}", panic_message(&*panic))),
-                }))
-            },
-            Outcome::TimedOut => {
-                self.instance = None;
-                log::debug!("Stop lapp '{}' at the deadline of its call", self.name);
-                Ok(Err(LappError::Timeout {
-                    name: self.name.clone(),
-                    timeout_ms: timeout.unwrap_or_default().as_millis() as u64,
-                }))
-            },
-            Outcome::Terminated(terminate) => Err(terminate),
+    ) -> Result<LappResult<LappState>, Terminate> {
+        if let Some(state) = self.instance.take() {
+            return Ok(Ok(state));
         }
+
+        self.env.set_state(BackState::Starting);
+        let compiled = match self.compile().await {
+            Ok(compiled) => compiled.clone(),
+            Err(err) => {
+                self.env.set_state(BackState::Stopped);
+                return Ok(Err(err));
+            },
+        };
+        let env = &self.env;
+        let deadline = env.deadline();
+        let start = env.start(&compiled, deadline.map(|(_, at)| at));
+        env.interruptible(terminate_in, deadline, start).await
     }
 
-    /// The work itself: a failed call leaves no instance, since a component is not entered again
-    /// after a trap, and the next request starts a new one.
-    async fn work(&mut self, work: Work, deadline: Option<Instant>) -> LappResult<Done> {
-        let name = &self.name;
-        let handle_error = |error| LappError::Handle {
-            name: name.clone(),
-            error,
-        };
+    /// The compiled backend: compiled on the first start, a failure is not kept.
+    async fn compile(&mut self) -> LappResult<&Compiled> {
+        if self.compiled.is_none() {
+            log::debug!("Compile lapp '{}'", self.env.name);
 
-        let Some(state) = &mut self.instance else {
-            log::debug!("Start lapp '{name}'");
             let start_error = |error| LappError::Start {
-                name: name.clone(),
+                name: self.env.name.clone(),
                 error,
             };
-            let compiled = self
-                .compiled
-                .as_ref()
-                .ok_or_else(|| start_error(anyhow!("The backend is not compiled")))?;
-            let context = self
+            let back_path = self
+                .env
                 .lapp
-                .instance_context(name, &self.back.data_root)
+                .back_path()
+                .ok_or_else(|| LappError::NoBackend(self.env.name.clone()))?
+                .to_owned();
+            let wasm = self.env.wasm.clone();
+            let compiled = tokio::task::spawn_blocking(move || compile(&wasm.engine, &wasm.linker, &back_path))
+                .await
+                .map_err(|err| start_error(anyhow!("The compilation has failed: {err}")))?
                 .map_err(start_error)?;
-            let mut state = LappState::new(
-                &self.back.engine,
-                name.clone(),
-                compiled,
-                context,
-                self.back.memory_limit_bytes,
-            )
-            .await
-            .map_err(start_error)?;
-
-            if let Some(init) = compiled.init {
-                let previous_version = self.lapp.previous_version();
-                state
-                    .init(init, previous_version.as_deref(), deadline)
-                    .await
-                    .map_err(handle_error)?
-                    .map_err(|message| LappError::Init {
-                        name: name.clone(),
-                        message,
-                    })?;
-            }
-            self.lapp.remember_version();
-            self.instance = Some(state);
-            return Ok(Done::Started);
-        };
-
-        let result = match work {
-            Work::Start => return Ok(Done::Started),
-            Work::Http(request) => state.http_handle(&request, deadline).await.map(Done::Response),
-            Work::Front(message) => {
-                if !state.has_message_handler() {
-                    return Err(LappError::NoMessageHandler(name.clone()));
-                }
-                state.on_message(&message, deadline).await.map(|()| Done::Sent)
-            },
-        };
-        result.map_err(|err| {
-            self.instance = None;
-            log::debug!("Stop lapp '{name}' after a failed call");
-            handle_error(err)
-        })
+            self.compiled = Some(compiled);
+        }
+        Ok(self.compiled.as_ref().expect("the backend is compiled"))
     }
 }
 
-enum Outcome {
-    Done(Result<LappResult<Done>, Box<dyn Any + Send>>),
-    TimedOut,
-    Terminated(Terminate),
+impl BackEnv {
+    /// Tells the state of the backend: before the request that has changed it is answered.
+    fn set_state(&self, state: BackState) {
+        self.status.send_modify(|status| {
+            status.state = state;
+            status.busy_since = (state == BackState::Busy).then(Instant::now);
+        });
+    }
+
+    fn deadline(&self) -> Deadline {
+        self.lapp
+            .call_timeout()
+            .map(|timeout| (timeout, Instant::now() + timeout))
+    }
+
+    fn handle_error(&self, error: wasmtime::Error) -> LappError {
+        LappError::Handle {
+            name: self.name.clone(),
+            error,
+        }
+    }
+
+    /// A new instance of the compiled backend, with its `init` done.
+    async fn start(&self, compiled: &Compiled, deadline: Option<Instant>) -> LappResult<LappState> {
+        let name = &self.name;
+        log::debug!("Start lapp '{name}'");
+
+        let start_error = |error| LappError::Start {
+            name: name.clone(),
+            error,
+        };
+        let context = self
+            .lapp
+            .instance_context(&self.wasm.data_root, self.interrupt.clone())
+            .map_err(start_error)?;
+        let mut state = LappState::new(
+            &self.wasm.engine,
+            name.clone(),
+            compiled,
+            context,
+            self.wasm.memory_limit_bytes,
+        )
+        .await
+        .map_err(start_error)?;
+
+        if let Some(init) = compiled.init {
+            let previous_version = self.lapp.previous_version();
+            state
+                .init(init, previous_version.as_deref(), deadline)
+                .await
+                .map_err(|err| self.handle_error(err))?
+                .map_err(|message| LappError::Init {
+                    name: name.clone(),
+                    message,
+                })?;
+        }
+        self.lapp.remember_version();
+        Ok(state)
+    }
+
+    /// Waits for `work` together with the termination and the deadline. Work that has not come to
+    /// its end — interrupted, or failed — leaves the backend stopped: what it worked on is dropped.
+    async fn interruptible<T>(
+        &self,
+        terminate_in: &mut mpsc::Receiver<Terminate>,
+        deadline: Deadline,
+        work: impl Future<Output = LappResult<T>>,
+    ) -> Result<LappResult<T>, Terminate> {
+        let long = self.wasm.long_call;
+        let long_call = tokio::time::sleep(long);
+        let timed_out = async {
+            match deadline {
+                Some((_, at)) => tokio::time::sleep_until(at.into()).await,
+                None => future::pending().await,
+            }
+        };
+        let work = AssertUnwindSafe(work).catch_unwind();
+        tokio::pin!(long_call, timed_out, work);
+
+        let mut done = loop {
+            tokio::select! {
+                biased;
+                Some(terminate) = terminate_in.recv() => break Err(Interrupt::Terminated(terminate)),
+                () = &mut timed_out => break Err(Interrupt::TimedOut),
+                result = &mut work => break result.map_err(|panic| Interrupt::Panicked(panic_message(&*panic).into())),
+                () = &mut long_call, if !long_call.is_elapsed() => {
+                    log::warn!("A call of lapp '{}' runs for more than {long:?}", self.name);
+                },
+            }
+        };
+
+        // The termination has interrupted a database statement and the work has gone on to its
+        // end: it is terminated all the same, the signal is on its way.
+        if !matches!(done, Err(Interrupt::Terminated(_)))
+            && self.interrupt.is_terminating()
+            && let Some(terminate) = terminate_in.recv().await
+        {
+            done = Err(Interrupt::Terminated(terminate));
+        }
+
+        let result = match done {
+            Ok(result) => result,
+            Err(Interrupt::Terminated(terminate)) => return Err(terminate),
+            Err(Interrupt::TimedOut) => Err(LappError::Timeout {
+                name: self.name.clone(),
+                timeout_ms: deadline.map_or(0, |(timeout, _)| timeout.as_millis() as u64),
+            }),
+            Err(Interrupt::Panicked(message)) => {
+                Err(self.handle_error(wasmtime::Error::msg(format!("the host has panicked: {message}"))))
+            },
+        };
+        if result.is_err() {
+            self.set_state(BackState::Stopped);
+        }
+        Ok(result)
+    }
 }
 
 fn panic_message(panic: &(dyn Any + Send)) -> &str {
