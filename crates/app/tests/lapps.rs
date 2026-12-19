@@ -728,6 +728,31 @@ async fn request_that_waits_too_long_in_the_queue_is_refused_and_not_run() {
 }
 
 #[tokio::test]
+async fn requests_wait_for_the_backend_to_start() {
+    let fixture = Fixture::new("queue-start")
+        .lapp_with_back("probe", MANIFEST, Some("probe"), None)
+        .with(|settings| settings.queue_timeout_ms = 200);
+    let state = fixture.state();
+
+    // The first request compiles the backend, for longer than a request may wait in the queue.
+    let started = Instant::now();
+    let (first, second, third) = tokio::join!(
+        request(&state, "probe", "count"),
+        request(&state, "probe", "count"),
+        request(&state, "probe", "count")
+    );
+    assert!(
+        started.elapsed() > Duration::from_millis(200),
+        "{:?}",
+        started.elapsed()
+    );
+    assert_eq!(
+        (first.unwrap(), second.unwrap(), third.unwrap()),
+        ("1".into(), "2".into(), "3".into())
+    );
+}
+
+#[tokio::test]
 async fn full_queue_refuses_at_once() {
     use laplace_app_lib::lapps::actor::QUEUE_CAPACITY;
 

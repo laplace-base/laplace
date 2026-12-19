@@ -10,8 +10,9 @@ use std::any::Any;
 use std::future::{self, Future};
 use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::anyhow;
@@ -30,9 +31,99 @@ use crate::database::CallInterrupt;
 use crate::lapps::{Compiled, Lapp, LappError, LappResult, LappState, compile};
 use crate::wasi::WasiStates;
 
+/// Advances the epoch of the engine, at which running code of a backend gives way — but only
+/// while some backend works: with nothing to interrupt, nothing wakes the device up.
+///
+/// A thread of its own, not a task: the tasks of a runtime whose threads are all taken by running
+/// backends get no turn, and it is the tick that makes those backends give way.
+pub struct EpochTicker(Arc<Ticking>);
+
+#[derive(Default)]
+struct Ticking {
+    state: Mutex<TickingState>,
+    changed: Condvar,
+}
+
+#[derive(Default)]
+struct TickingState {
+    /// How many pieces of work of the backends are in progress.
+    works: usize,
+    /// The ticker is dropped: its thread ends.
+    closed: bool,
+}
+
+impl Ticking {
+    fn state(&self) -> MutexGuard<'_, TickingState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// A piece of work of a backend in progress: the epoch advances until it is dropped.
+pub struct Working(Arc<Ticking>);
+
+impl Drop for Working {
+    fn drop(&mut self) {
+        self.0.state().works -= 1;
+    }
+}
+
+impl EpochTicker {
+    /// Starts the thread that advances the epoch of `engine` every `interval` while there is work.
+    pub fn start(engine: &Engine, interval: Duration) -> Self {
+        let ticking = Arc::new(Ticking::default());
+        let (engine, shared) = (engine.weak(), ticking.clone());
+
+        let ticker = thread::Builder::new().name("lapps-epoch".into()).spawn(move || {
+            loop {
+                {
+                    // Checked and waited for under one lock: work that starts is not missed.
+                    let mut state = shared.state();
+                    while state.works == 0 && !state.closed {
+                        state = shared.changed.wait(state).unwrap_or_else(PoisonError::into_inner);
+                    }
+                    if state.closed {
+                        break;
+                    }
+                }
+                let Some(engine) = engine.upgrade() else {
+                    break;
+                };
+                engine.increment_epoch();
+                drop(engine);
+                thread::sleep(interval);
+            }
+        });
+        if let Err(err) = ticker {
+            log::error!("Failed to start the epoch ticker, running backends are not interrupted: {err}");
+        }
+        Self(ticking)
+    }
+
+    /// Tells that a piece of work of a backend starts: by the returned guard, so that its end is
+    /// told however it ends — done, failed, dropped or panicked.
+    pub fn work(&self) -> Working {
+        self.0.state().works += 1;
+        self.0.changed.notify_one();
+        Working(self.0.clone())
+    }
+
+    #[cfg(test)]
+    fn works(&self) -> usize {
+        self.0.state().works
+    }
+}
+
+impl Drop for EpochTicker {
+    fn drop(&mut self) {
+        self.0.state().closed = true;
+        self.0.changed.notify_one();
+    }
+}
+
 /// What the backends of all the lapps are run with.
 pub struct BackWasm {
     pub engine: Engine,
+    pub ticker: EpochTicker,
     pub linker: Linker<WasiStates>,
     /// The root of the default data directories of the lapps.
     pub data_root: PathBuf,
@@ -183,7 +274,8 @@ impl BackHandle {
     }
 
     /// Asks the backend and waits for the answer. A request the backend has not got to in
-    /// `queue_timeout` is taken back; one it has started is waited for to its end.
+    /// `queue_timeout` is taken back, unless the backend is starting; one it has started is waited
+    /// for to its end.
     async fn ask<R>(
         &self,
         queue_timeout: Duration,
@@ -193,10 +285,15 @@ impl BackHandle {
         let (reply_sender, mut answer) = oneshot::channel();
         self.send(make(claim.clone(), reply_sender))?;
 
-        let answer = match tokio::time::timeout(queue_timeout, &mut answer).await {
-            Ok(answer) => answer,
-            Err(_) if claim.take() => return Err(LappError::Busy(self.name)),
-            Err(_) => answer.await,
+        let answer = loop {
+            match tokio::time::timeout(queue_timeout, &mut answer).await {
+                Ok(answer) => break answer,
+                // The start of the backend — its compilation, on a slow device — is not the queue:
+                // the requests that have come meanwhile wait for it, and for their turn after.
+                Err(_) if self.status().state == BackState::Starting => {},
+                Err(_) if claim.take() => return Err(LappError::Busy(self.name)),
+                Err(_) => break answer.await,
+            }
         };
         answer.unwrap_or_else(|_| Err(self.stopping_error()))
     }
@@ -624,6 +721,7 @@ impl BackEnv {
         deadline: Deadline,
         work: impl Future<Output = LappResult<T>>,
     ) -> Result<LappResult<T>, Terminate> {
+        let _working = self.wasm.ticker.work();
         let long = self.wasm.long_call;
         let long_call = tokio::time::sleep(long);
         let timed_out = async {
@@ -680,4 +778,69 @@ fn panic_message(panic: &(dyn Any + Send)) -> &str {
         .copied()
         .or_else(|| panic.downcast_ref::<String>().map(String::as_str))
         .unwrap_or("unknown panic")
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::AtomicU64;
+
+    use wasmtime::{Config, Instance, Module, Store, UpdateDeadline};
+
+    use super::*;
+
+    #[test]
+    fn epoch_advances_only_while_there_is_work() {
+        let mut config = Config::new();
+        config.epoch_interruption(true);
+        let engine = Engine::new(&config).unwrap();
+        let ticker = EpochTicker::start(&engine, Duration::from_millis(5));
+
+        // Code that runs without an end counts the ticks it sees, and ends at one when told to.
+        let (ticks, stop) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicBool::new(false)));
+        let spinning = {
+            let (engine, ticks, stop) = (engine.clone(), ticks.clone(), stop.clone());
+            thread::spawn(move || {
+                let module = Module::new(&engine, r#"(module (func (export "spin") (loop (br 0))))"#).unwrap();
+                let mut store = Store::new(&engine, ());
+                store.set_epoch_deadline(1);
+                store.epoch_deadline_callback(move |_| {
+                    ticks.fetch_add(1, Ordering::Relaxed);
+                    if stop.load(Ordering::Relaxed) {
+                        Err(wasmtime::Error::msg("stopped"))
+                    } else {
+                        Ok(UpdateDeadline::Continue(1))
+                    }
+                });
+                let instance = Instance::new(&mut store, &module, &[]).unwrap();
+                let spin = instance.get_typed_func::<(), ()>(&mut store, "spin").unwrap();
+                spin.call(&mut store, ()).unwrap_err();
+            })
+        };
+        let seen = || ticks.load(Ordering::Relaxed);
+
+        thread::sleep(Duration::from_millis(150));
+        assert_eq!(seen(), 0);
+
+        let (first, second) = (ticker.work(), ticker.work());
+        thread::sleep(Duration::from_millis(150));
+        assert!(seen() >= 5, "{}", seen());
+
+        // One piece of work is enough for the epoch to go on.
+        drop(first);
+        assert_eq!(ticker.works(), 1);
+        let before = seen();
+        thread::sleep(Duration::from_millis(150));
+        assert!(seen() >= before + 5, "{before} -> {}", seen());
+
+        drop(second);
+        assert_eq!(ticker.works(), 0);
+        thread::sleep(Duration::from_millis(50));
+        let before = seen();
+        thread::sleep(Duration::from_millis(150));
+        assert_eq!(seen(), before);
+
+        stop.store(true, Ordering::Relaxed);
+        let _work = ticker.work();
+        spinning.join().unwrap();
+    }
 }

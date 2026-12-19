@@ -226,7 +226,10 @@ pub fn run_mobile() {
     let lapps = LappsManager::load(settings.lapps.clone());
 
     start(
-        Lang::new(settings.platform.lang, Some(settings.lapps.user_config_path(MAIN_NAME))),
+        Lang::new(
+            settings.platform.lang,
+            Some(settings.lapps.user_config_path(ReservedLappName::LAUNCHER)),
+        ),
         lapps,
         FsStoredAssets::new(settings.platform.frontend_assets_root),
     )

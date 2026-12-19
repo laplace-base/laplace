@@ -3,7 +3,7 @@ use std::time::Duration;
 use std::{fs, thread};
 
 use laplace_domain::lapp::name::{GlobalLappNames, LappName, LappNameError};
-use laplace_settings::laplace::LappsSettings;
+use laplace_settings::laplace::{LappsSettings, default_runtime_threads};
 use laplace_settings::lapp::update::UpdateQuery;
 use laplace_settings::lapp::{LappInfo, LappSide};
 use papaya::HashMap;
@@ -14,7 +14,7 @@ use wasmtime::{Config, Engine};
 
 use crate::api::http::{self, Header, Request, Response, laplace};
 use crate::front::Subscriber;
-use crate::lapps::actor::{self, BackWasm, Closing};
+use crate::lapps::actor::{self, BackWasm, Closing, EpochTicker};
 use crate::lapps::{Lapp, LappEntry, LappError, LappResult};
 
 /// The header of a request of another lapp that names that lapp; the host sets it.
@@ -23,19 +23,6 @@ pub const CALLER_HEADER: &str = "x-laplace-lapp";
 /// How long a command waits for the backend of a lapp to stop before it tells that the lapp is
 /// still stopping: the stop stays in the queue, and the user waits more or terminates the backend.
 pub const STOP_WAIT: Duration = Duration::from_secs(3);
-
-/// Advances the epoch of `engine` every `interval` until the engine is dropped: running code of a
-/// backend gives way at every tick.
-fn start_epoch_ticker(engine: &Engine, interval: Duration) {
-    let engine = engine.weak();
-    thread::spawn(move || {
-        while let Some(engine) = engine.upgrade() {
-            engine.increment_epoch();
-            drop(engine);
-            thread::sleep(interval);
-        }
-    });
-}
 
 /// The registry of the lapps: what their manifests require and what the user has decided. The
 /// backends are owned by the actors of the lapps, which run on the runtime of the lapps; an actor
@@ -69,7 +56,7 @@ impl LappsManager {
         config.epoch_interruption(true);
 
         let engine = Engine::new(&config).expect("the engine config is valid");
-        start_epoch_ticker(&engine, Duration::from_millis(settings.yield_interval_ms.max(1)));
+        let ticker = EpochTicker::start(&engine, Duration::from_millis(settings.yield_interval_ms.max(1)));
 
         let mut linker = Linker::new(&engine);
         wasmtime_wasi::p2::add_to_linker_async(&mut linker).expect("the WASI imports link");
@@ -80,13 +67,12 @@ impl LappsManager {
             .expect("the database imports link");
         wasmtime_wasi_http::p2::add_only_http_to_linker_async(&mut linker).expect("the wasi:http imports link");
 
-        let threads = settings
-            .runtime_threads
-            .or_else(|| thread::available_parallelism().ok().map(Into::into))
-            .unwrap_or(1)
-            .max(1);
+        let threads = settings.runtime_threads.unwrap_or_else(|| {
+            let cores = thread::available_parallelism().map_or(1, Into::into);
+            default_runtime_threads(cores, cfg!(target_os = "android"))
+        });
         let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(threads)
+            .worker_threads(threads.max(1))
             .thread_name("lapps")
             .enable_all()
             .build()
@@ -96,6 +82,7 @@ impl LappsManager {
         Self {
             wasm: Arc::new(BackWasm {
                 engine,
+                ticker,
                 linker,
                 data_root: settings.data_root.clone(),
                 memory_limit_bytes: usize::try_from(settings.memory_limit_mb.saturating_mul(1 << 20))

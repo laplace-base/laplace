@@ -107,8 +107,20 @@ pub struct LappsSettings {
     pub queue_timeout_ms: u64,
 }
 
-/// The default of `lapps.yield_interval_ms`.
-pub const EPOCH_TICK_MS: u64 = 10;
+/// The default of `lapps.yield_interval_ms`. Rarer on a mobile device: every tick wakes a core up.
+pub const EPOCH_TICK_MS: u64 = if cfg!(target_os = "android") { 100 } else { 10 };
+
+/// The worker threads of the runtime of the lapps when `lapps.runtime_threads` is not set, by the
+/// number of cores: all of them, but on a mobile device a half and four at most, for the battery.
+pub const fn default_runtime_threads(cores: usize, mobile: bool) -> usize {
+    let threads = if mobile {
+        let half = cores.div_ceil(2);
+        if half < 4 { half } else { 4 }
+    } else {
+        cores
+    };
+    if threads == 0 { 1 } else { threads }
+}
 
 impl LappsSettings {
     pub fn manifest_path(&self, lapp_name: &str) -> PathBuf {
@@ -191,6 +203,15 @@ mod tests {
     fn lapps_runtime_defaults() {
         let settings = LappsSettings::default();
         assert!(settings.validate().is_ok());
+    }
+
+    #[test]
+    fn runtime_threads_by_the_cores() {
+        assert_eq!(default_runtime_threads(8, false), 8);
+        assert_eq!(default_runtime_threads(0, false), 1);
+        for (cores, threads) in [(1, 1), (2, 1), (4, 2), (6, 3), (8, 4), (12, 4), (0, 1)] {
+            assert_eq!(default_runtime_threads(cores, true), threads, "{cores} cores");
+        }
     }
 
     #[test]
