@@ -1,5 +1,7 @@
 use std::path::{Path, PathBuf};
 
+use laplace_domain::lapp::name::LappName;
+use laplace_domain::lapp::name::owned::LappNameOwned;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_with::skip_serializing_none;
 use strum::FromRepr;
@@ -17,37 +19,6 @@ pub mod update;
 
 /// File name of the lapp manifest in the lapp directory.
 pub const MANIFEST_FILE_NAME: &str = "manifest.toml";
-
-/// Name of the launcher, the lapp of the platform itself.
-pub const MAIN_NAME: &str = "laplace";
-
-pub fn is_main(name: &str) -> bool {
-    name == MAIN_NAME
-}
-
-/// Name of the frontend assets shared by every window, `<frontend_assets_root>/vendor/`.
-pub const VENDOR_NAME: &str = "vendor";
-
-/// Whether `name` belongs to the platform and cannot name a lapp.
-pub fn is_reserved(name: &str) -> bool {
-    is_main(name) || name == VENDOR_NAME
-}
-
-/// The longest lapp name: the longest DNS label.
-pub const MAX_NAME_LEN: usize = 63;
-
-/// Whether `name` can name a lapp: it is a directory and file name, a window label and a host name,
-/// so it is a DNS label of `a-z`, `0-9` and `-`, at most [`MAX_NAME_LEN`] long, with no `-` at either
-/// end.
-pub fn is_valid_name(name: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= MAX_NAME_LEN
-        && !name.starts_with('-')
-        && !name.ends_with('-')
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-}
 
 #[derive(Debug, Default, Clone, Deserialize, Serialize)]
 #[serde(default)]
@@ -844,9 +815,11 @@ impl LappSettings {
             }
 
             if let Some(target) = &requests.target
-                && !is_valid_name(target)
+                && let Err(err) = LappName::validate(target)
             {
-                return Err(format!("the lapp request target '{target}' is not a lapp name"));
+                return Err(format!(
+                    "the lapp request target '{target}' is not a valid lapp name: {err}"
+                ));
             }
 
             // One lapp of the manifest is one lapp on this device.
@@ -875,8 +848,6 @@ impl LappSettings {
 #[derive(Debug, Default, Clone, Deserialize, Serialize)]
 #[serde(default)]
 pub struct LappManifestSettings {
-    #[serde(default)]
-    pub lapp_name: String,
     pub application: ApplicationSettings,
     pub required: LappSettings,
     pub database: Option<DatabaseSettings>,
@@ -884,17 +855,8 @@ pub struct LappManifestSettings {
 
 impl LappManifestSettings {
     #[inline]
-    pub fn name(&self) -> &str {
-        &self.lapp_name
-    }
-
-    #[inline]
     pub fn title(&self) -> &str {
         &self.application.title
-    }
-
-    pub fn is_lapp_startup_active(&self, user: &LappUserSettings) -> bool {
-        !is_main(self.name()) && user.autoload() && user.enabled()
     }
 
     pub fn database(&self) -> &DatabaseSettings {
@@ -939,15 +901,15 @@ impl LappUserSettings {
         settings
     }
 
-    pub fn data_dir(&self, data_root: impl AsRef<Path>, lapp_name: &str) -> PathBuf {
+    pub fn data_dir(&self, data_root: impl AsRef<Path>, lapp_name: impl AsRef<str>) -> PathBuf {
         let Some(data_dir) = &self.application.data_dir else {
-            return data_root.as_ref().join(lapp_name);
+            return data_root.as_ref().join(lapp_name.as_ref());
         };
 
         if data_dir.is_absolute() {
             data_dir.clone()
         } else {
-            data_root.as_ref().join(lapp_name).join(data_dir)
+            data_root.as_ref().join(lapp_name.as_ref()).join(data_dir)
         }
     }
 
@@ -1352,7 +1314,7 @@ pub enum BackState {
 /// What the launcher shows of a registered lapp.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct LappInfo {
-    pub name: String,
+    pub name: LappNameOwned,
 
     pub manifest_settings: LappManifestSettings,
 
@@ -1414,7 +1376,6 @@ mod tests {
 
     fn lapp_settings(front: &[FrontPermission], back: &[BackPermission]) -> LappManifestSettings {
         LappManifestSettings {
-            lapp_name: "test".into(),
             application: ApplicationSettings {
                 title: "Test".into(),
                 description: Some("A test lapp".into()),
@@ -1631,26 +1592,6 @@ mod tests {
             EffectiveHosts::resolve(&requested, false, &default, &HttpHosts::All),
             EffectiveHosts::List(vec![effective_net("lan", Some(&[80, 8080]), methods(&[Get, Post]))])
         );
-    }
-
-    #[test]
-    fn lapp_names_are_dns_labels() {
-        for valid in ["echo", "todo-list", "a", "x1-2", &"a".repeat(MAX_NAME_LEN)] {
-            assert!(is_valid_name(valid), "{valid}");
-        }
-        for invalid in [
-            "",
-            "-todo",
-            "todo-",
-            "-",
-            "Todo",
-            "to_do",
-            "to.do",
-            "тудý",
-            &"a".repeat(MAX_NAME_LEN + 1),
-        ] {
-            assert!(!is_valid_name(invalid), "{invalid}");
-        }
     }
 
     #[test]
@@ -2033,19 +1974,5 @@ mod tests {
             user.data_dir(data_root, "notes"),
             Path::new("/lapps/data/notes/archive")
         );
-    }
-
-    #[test]
-    fn startup_active() {
-        let mut user = LappUserSettings::default();
-        user.set_autoload(true);
-        assert!(lapp_settings(&[], &[]).is_lapp_startup_active(&user));
-
-        let mut launcher = lapp_settings(&[], &[]);
-        launcher.lapp_name = MAIN_NAME.into();
-        assert!(!launcher.is_lapp_startup_active(&user));
-
-        user.set_enabled(false);
-        assert!(!lapp_settings(&[], &[]).is_lapp_startup_active(&user));
     }
 }

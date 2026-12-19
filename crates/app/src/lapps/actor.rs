@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::anyhow;
 use futures::FutureExt;
+use laplace_domain::lapp::name::LappName;
 use laplace_settings::lapp::BackState;
 use tokio::runtime::Handle;
 use tokio::sync::mpsc::error::TrySendError;
@@ -154,7 +155,7 @@ impl Drop for Closing {
 /// The way to the backend of a lapp: the senders of its actor and the status the actor publishes.
 #[derive(Clone)]
 pub struct BackHandle {
-    name: Arc<str>,
+    name: LappName,
     messages: mpsc::Sender<LappMessage>,
     terminate: mpsc::Sender<Terminate>,
     status: watch::Sender<BackStatus>,
@@ -167,7 +168,7 @@ impl BackHandle {
     }
 
     fn stopping_error(&self) -> LappError {
-        LappError::Stopping(self.name.as_ref().into())
+        LappError::Stopping(self.name)
     }
 
     /// Puts `message` into the queue of the actor, if there is room and the backend takes requests.
@@ -176,7 +177,7 @@ impl BackHandle {
             return Err(self.stopping_error());
         }
         self.messages.try_send(message).map_err(|err| match err {
-            TrySendError::Full(_) => LappError::Busy(self.name.as_ref().into()),
+            TrySendError::Full(_) => LappError::Busy(self.name),
             TrySendError::Closed(_) => self.stopping_error(),
         })
     }
@@ -194,7 +195,7 @@ impl BackHandle {
 
         let answer = match tokio::time::timeout(queue_timeout, &mut answer).await {
             Ok(answer) => answer,
-            Err(_) if claim.take() => return Err(LappError::Busy(self.name.as_ref().into())),
+            Err(_) if claim.take() => return Err(LappError::Busy(self.name)),
             Err(_) => answer.await,
         };
         answer.unwrap_or_else(|_| Err(self.stopping_error()))
@@ -288,18 +289,18 @@ pub struct BackInputs {
 
 /// The handle of the backend of the lapp `name` and the inputs of its actor, which is yet to be
 /// started ([`spawn`]).
-pub fn channels(ctx: &Context<String>, name: &str) -> (BackHandle, BackInputs) {
+pub fn channels(ctx: &Context<LappName>, name: LappName) -> (BackHandle, BackInputs) {
     let actor_id = name.to_owned();
     let handle = BackHandle {
-        name: name.into(),
-        messages: ctx.actor_sender::<LappMessage>(actor_id.clone()),
-        terminate: ctx.actor_sender::<Terminate>(actor_id.clone()),
+        name,
+        messages: ctx.actor_sender::<LappMessage>(actor_id),
+        terminate: ctx.actor_sender::<Terminate>(actor_id),
         status: watch::Sender::new(BackStatus::default()),
         interrupt: Default::default(),
     };
     let inputs = BackInputs {
-        messages: ctx.actor_receiver::<LappMessage>(actor_id.clone()),
-        terminate: ctx.actor_receiver::<Terminate>(actor_id.clone()),
+        messages: ctx.actor_receiver::<LappMessage>(actor_id),
+        terminate: ctx.actor_receiver::<Terminate>(actor_id),
     };
     // The context keeps a sender of every channel it has made. Taken out of it, the queue is held
     // by the handle alone, and closes when the last handle is gone.
@@ -321,7 +322,7 @@ type Deadline = Option<(Duration, Instant)>;
 /// What the actor works with besides the backend itself. Apart from the backend, since a call
 /// borrows this while the instance is out of the actor.
 struct BackEnv {
-    name: String,
+    name: LappName,
     lapp: Arc<Lapp>,
     wasm: Arc<BackWasm>,
     status: watch::Sender<BackStatus>,
@@ -340,17 +341,17 @@ struct BackActor {
 /// has no handle of its own: it ends when it is stopped by its name, or when the last handle of
 /// its backend is gone.
 pub fn spawn(
-    ctx: &Context<String>,
+    ctx: &Context<LappName>,
     runtime: &Handle,
     lapp: Arc<Lapp>,
     handle: &BackHandle,
     inputs: BackInputs,
     wasm: Arc<BackWasm>,
 ) {
-    let actor_id = lapp.name().to_owned();
+    let actor_id = lapp.name;
     let mut actor = BackActor {
         env: BackEnv {
-            name: actor_id.clone(),
+            name: actor_id,
             status: handle.status.clone(),
             interrupt: handle.interrupt.clone(),
             lapp,
@@ -397,7 +398,7 @@ impl BackActor {
     fn terminate(&mut self, terminate: Terminate, messages_in: &mut mpsc::Receiver<LappMessage>) {
         log::warn!("Terminate lapp '{}'", self.env.name);
         while let Ok(message) = messages_in.try_recv() {
-            message.refuse(|| LappError::Terminated(self.env.name.clone()));
+            message.refuse(|| LappError::Terminated(self.env.name));
         }
         self.stop();
         self.env.interrupt.set_terminating(false);
@@ -412,7 +413,7 @@ impl BackActor {
     ) -> Option<Terminate> {
         // An update or a removal of the lapp waits for the backend to stop: nothing starts it.
         if self.env.status.borrow().closed && !matches!(message, LappMessage::Stop) {
-            message.refuse(|| LappError::Stopping(self.env.name.clone()));
+            message.refuse(|| LappError::Stopping(self.env.name));
             return None;
         }
 
@@ -471,7 +472,7 @@ impl BackActor {
                         })
                         .await
                     },
-                    Ok(false) => Ok(Err(LappError::NoMessageHandler(self.env.name.clone()))),
+                    Ok(false) => Ok(Err(LappError::NoMessageHandler(self.env.name))),
                     Err(err) => Ok(Err(err)),
                 };
                 let (result, terminate) = self.split(called);
@@ -484,7 +485,7 @@ impl BackActor {
     fn split<T>(&self, result: Result<LappResult<T>, Terminate>) -> (LappResult<T>, Option<Terminate>) {
         match result {
             Ok(result) => (result, None),
-            Err(terminate) => (Err(LappError::Terminated(self.env.name.clone())), Some(terminate)),
+            Err(terminate) => (Err(LappError::Terminated(self.env.name)), Some(terminate)),
         }
     }
 
@@ -550,14 +551,14 @@ impl BackActor {
             log::debug!("Compile lapp '{}'", self.env.name);
 
             let start_error = |error| LappError::Start {
-                name: self.env.name.clone(),
+                name: self.env.name,
                 error,
             };
             let back_path = self
                 .env
                 .lapp
                 .back_path()
-                .ok_or_else(|| LappError::NoBackend(self.env.name.clone()))?
+                .ok_or_else(|| LappError::NoBackend(self.env.name))?
                 .to_owned();
             let wasm = self.env.wasm.clone();
             let compiled = tokio::task::spawn_blocking(move || compile(&wasm.engine, &wasm.linker, &back_path))
@@ -586,34 +587,22 @@ impl BackEnv {
     }
 
     fn handle_error(&self, error: wasmtime::Error) -> LappError {
-        LappError::Handle {
-            name: self.name.clone(),
-            error,
-        }
+        LappError::Handle { name: self.name, error }
     }
 
     /// A new instance of the compiled backend, with its `init` done.
     async fn start(&self, compiled: &Compiled, deadline: Option<Instant>) -> LappResult<LappState> {
-        let name = &self.name;
+        let name = self.name;
         log::debug!("Start lapp '{name}'");
 
-        let start_error = |error| LappError::Start {
-            name: name.clone(),
-            error,
-        };
+        let start_error = |error| LappError::Start { name, error };
         let context = self
             .lapp
             .instance_context(&self.wasm.data_root, self.interrupt.clone())
             .map_err(start_error)?;
-        let mut state = LappState::new(
-            &self.wasm.engine,
-            name.clone(),
-            compiled,
-            context,
-            self.wasm.memory_limit_bytes,
-        )
-        .await
-        .map_err(start_error)?;
+        let mut state = LappState::new(&self.wasm.engine, name, compiled, context, self.wasm.memory_limit_bytes)
+            .await
+            .map_err(start_error)?;
 
         if let Some(init) = compiled.init {
             let previous_version = self.lapp.previous_version();
@@ -621,10 +610,7 @@ impl BackEnv {
                 .init(init, previous_version.as_deref(), deadline)
                 .await
                 .map_err(|err| self.handle_error(err))?
-                .map_err(|message| LappError::Init {
-                    name: name.clone(),
-                    message,
-                })?;
+                .map_err(|message| LappError::Init { name, message })?;
         }
         self.lapp.remember_version();
         Ok(state)
@@ -674,7 +660,7 @@ impl BackEnv {
             Ok(result) => result,
             Err(Interrupt::Terminated(terminate)) => return Err(terminate),
             Err(Interrupt::TimedOut) => Err(LappError::Timeout {
-                name: self.name.clone(),
+                name: self.name,
                 timeout_ms: deadline.map_or(0, |(timeout, _)| timeout.as_millis() as u64),
             }),
             Err(Interrupt::Panicked(message)) => {

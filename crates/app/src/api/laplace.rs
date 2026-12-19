@@ -1,9 +1,10 @@
 use std::fmt::Display;
 
+use laplace_domain::lapp::name::{LappName, ReservedLappName};
 use laplace_settings::lapp::access::{FrontPermission, Permission};
 use laplace_settings::lapp::install::{Removed, WebDataCleaning};
 use laplace_settings::lapp::update::UpdateQuery;
-use laplace_settings::lapp::{self, LappInfo, LappSide};
+use laplace_settings::lapp::{LappInfo, LappSide};
 use tauri::webview::{DownloadEvent, NewWindowResponse, PageLoadEvent};
 use tauri::{AppHandle, Manager as _, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
@@ -30,7 +31,7 @@ pub fn set_lang(webview_window: WebviewWindow, state: tauri::State<State>, lang:
 ///
 /// Every such command lives in this module and calls it first.
 pub fn require_launcher(window_label: &str, command: &'static str) -> LappResult<()> {
-    if lapp::is_main(window_label) {
+    if ReservedLappName::check_launcher(window_label) {
         Ok(())
     } else {
         Err(LappError::LauncherOnly {
@@ -140,9 +141,8 @@ pub async fn install_lar(
     // a lapp is left to the installation to refuse.
     if let InstallAction::New(name) = &action
         && clean_web_data
-        && lapp::is_valid_name(name)
-        && !lapp::is_reserved(name)
-        && app.state::<State>().lapps.entry(name).is_none()
+        && LappName::validate(name).is_ok()
+        && app.state::<State>().lapps.get_entry(name).is_none()
     {
         clean_origin(&app, name).await.map_err(|err| {
             reject(format!(
@@ -246,7 +246,7 @@ const CLEAN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 /// `web_data_cleaned`. The name is forgotten as a leftover only if everything is cleared.
 async fn clean_origin(app: &AppHandle, name: &str) -> Result<(), String> {
     let state = app.state::<State>();
-    if !lapp::is_valid_name(name) || lapp::is_reserved(name) || state.lapps.entry(name).is_some() {
+    if LappName::validate(name).is_err() || state.lapps.get_entry(name).is_some() {
         return Err(format!("'{name}' is not a removed lapp"));
     }
     // The scheme of a lapp removed by hand while the platform ran is not there yet.
@@ -450,7 +450,7 @@ mod tests {
 
     #[test]
     fn only_the_launcher_window_passes() {
-        assert!(require_launcher(lapp::MAIN_NAME, "get_lapps").is_ok());
+        assert!(require_launcher(ReservedLappName::LAUNCHER, "get_lapps").is_ok());
 
         assert!(require_launcher("echo", "stop_lapp").is_err());
         assert!(require_launcher("echo", "terminate_lapp").is_err());

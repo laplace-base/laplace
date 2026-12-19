@@ -397,7 +397,7 @@ dependencies = ["back-echo", "back-probe", "back-todo", "back-notes"]
 [tasks.test]
 toolchain = "stable"
 command = "cargo"
-args = ["test", "--all-features"]
+args = ["test", "--all-features", "${@}"]
 dependencies = ["choose-profile", "test-backs"]
 
 [tasks.lint-test]

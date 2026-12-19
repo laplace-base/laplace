@@ -38,6 +38,7 @@ clap = { version = "4.6", features = ["derive"] }
 config = "0.15"
 console_log = "1.1"
 const_format = "0.2"
+derive_more = "2.1"
 ed25519-dalek = { version = "3.0", default-features = false, features = ["fast", "zeroize"] }
 flexi_logger = "0.32"
 futures = { version = "0.3", default-features = false, features = ["std"] }
@@ -51,6 +52,7 @@ jni = "0.21" # NOTE: `tao` links jni 0.21, so the same version keeps a single co
 js-sys = "0.3"
 laplace-back-api = { path = "crates/back-api" }
 laplace-common-api = { path = "crates/common-api" }
+laplace-domain = { path = "crates/domain" }
 laplace-front-api = { path = "crates/front-api" }
 laplace-lar = { path = "crates/lar" }
 laplace-settings = { path = "crates/settings" }

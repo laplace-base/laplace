@@ -3,6 +3,7 @@ use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::{Duration, Instant};
 
 use anyhow::bail;
+use laplace_domain::lapp::name::LappName;
 use laplace_settings::laplace::LappsSettings;
 use laplace_settings::lapp::access::{BackPermission, FrontPermission};
 use laplace_settings::lapp::{BackState, LappInfo, LappManifestSettings, LappUserSettings};
@@ -63,15 +64,13 @@ impl LappEntry {
         &self.lapp
     }
 
-    pub fn name(&self) -> &str {
+    pub fn name(&self) -> LappName {
         self.lapp.name()
     }
 
     /// The way to the backend of the lapp.
     pub(crate) fn back(&self) -> LappResult<&BackHandle> {
-        self.back
-            .as_ref()
-            .ok_or_else(|| LappError::NoBackend(self.name().into()))
+        self.back.as_ref().ok_or_else(|| LappError::NoBackend(self.name()))
     }
 
     pub(crate) fn back_handle(&self) -> Option<&BackHandle> {
@@ -97,7 +96,7 @@ impl LappEntry {
         let user_settings = self.lapp.user_settings_read().clone();
         let status = self.back_status();
         LappInfo {
-            name: self.name().into(),
+            name: self.lapp.name.into(),
             manifest_settings: self.lapp.manifest_settings.clone(),
             has_backend: self.lapp.has_backend(),
             is_running: status.state != BackState::Stopped,
@@ -115,7 +114,8 @@ impl LappEntry {
 
 /// A registered lapp: what is shared of it by the registry and the actor of its backend.
 pub struct Lapp {
-    /// What the author asks for; names the lapp.
+    name: LappName,
+    /// What the author asks for.
     manifest_settings: LappManifestSettings,
     user_settings: RwLock<LappUserSettings>,
     user_config_path: PathBuf,
@@ -126,12 +126,14 @@ pub struct Lapp {
 
 impl Lapp {
     pub fn new(
+        name: LappName,
         manifest_settings: LappManifestSettings,
         user_settings: LappUserSettings,
         user_config_path: PathBuf,
         back_path: Option<PathBuf>,
     ) -> Self {
         Self {
+            name,
             manifest_settings,
             user_settings: RwLock::new(user_settings),
             user_config_path,
@@ -140,12 +142,12 @@ impl Lapp {
         }
     }
 
-    pub fn read(settings: &LappsSettings, name: &str, lapp_dir: &Path) -> LappResult<Self> {
-        let path = settings.manifest_path(name);
+    pub fn read(settings: &LappsSettings, name: LappName, lapp_dir: &Path) -> LappResult<Self> {
+        let path = settings.manifest_path(name.as_str());
         let manifest_settings =
-            LappManifestSettings::load(name, &path).map_err(|error| LappError::Manifest { path, error })?;
+            LappManifestSettings::load(&path).map_err(|error| LappError::Manifest { path, error })?;
 
-        let path = settings.user_config_path(name);
+        let path = settings.user_config_path(name.as_str());
         match LappUserSettings::load(&path, &manifest_settings) {
             Ok(user_settings) => {
                 // The record is the truth about the lapp installed; the manifest can be edited.
@@ -161,6 +163,7 @@ impl Lapp {
 
                 let back_path = LappState::back_path(lapp_dir);
                 Ok(Self::new(
+                    name,
                     manifest_settings,
                     user_settings,
                     path,
@@ -171,8 +174,8 @@ impl Lapp {
         }
     }
 
-    pub fn name(&self) -> &str {
-        &self.manifest_settings.lapp_name
+    pub fn name(&self) -> LappName {
+        self.name
     }
 
     /// The title of the lapp window: the user's one, else the manifest one, else the lapp name.
@@ -180,7 +183,7 @@ impl Lapp {
         [self.user_settings_read().title(), self.manifest_settings.title()]
             .into_iter()
             .find(|title| !title.is_empty())
-            .unwrap_or(self.name())
+            .unwrap_or(self.name.as_str())
             .to_owned()
     }
 
@@ -201,7 +204,7 @@ impl Lapp {
         let user_settings = self.user_settings_read();
         let permissions = user_settings.effective_permissions(&self.manifest_settings);
         let hosts = user_settings.effective_http_hosts(&self.manifest_settings);
-        crate::csp::policy(self.name(), &permissions, &hosts.front)
+        crate::csp::policy(self.name().as_str(), &permissions, &hosts.front)
     }
 
     /// The deadline of a call of the backend, if the user has set one.
@@ -271,7 +274,7 @@ impl Lapp {
         if let Err(err) = user_settings.save(&self.user_config_path) {
             log::warn!(
                 "Failed to save the version of lapp '{}' to '{}': {err}",
-                self.manifest_settings.lapp_name,
+                self.name,
                 self.user_config_path.display()
             );
         }
@@ -289,7 +292,7 @@ impl Lapp {
         if let Err(err) = user_settings.save(&self.user_config_path) {
             log::warn!(
                 "Failed to save the decisions of lapp '{}' to '{}': {err}",
-                self.manifest_settings.lapp_name,
+                self.name,
                 self.user_config_path.display()
             );
         }
@@ -297,21 +300,21 @@ impl Lapp {
     }
 
     fn is_startup_active(&self) -> bool {
-        self.manifest_settings
-            .is_lapp_startup_active(&self.user_settings_read())
+        let user_settings = self.user_settings_read();
+        user_settings.autoload() && user_settings.enabled()
     }
 
     // Whether the frontend of the lapp may call its backend.
     fn check_invoke_back(&self) -> LappResult<()> {
-        let name = self.name();
+        let name = self.name;
         let user_settings = self.user_settings_read();
 
         if !user_settings.enabled() {
-            return Err(LappError::NotEnabled(name.into()));
+            return Err(LappError::NotEnabled(name));
         }
 
         if !self.has_backend() {
-            return Err(LappError::NoBackend(name.into()));
+            return Err(LappError::NoBackend(name));
         }
 
         if !user_settings
@@ -320,7 +323,7 @@ impl Lapp {
             .contains(&FrontPermission::InvokeBack)
         {
             return Err(LappError::PermissionDenied {
-                name: name.into(),
+                name,
                 permission: FrontPermission::InvokeBack.into(),
             });
         }
@@ -351,7 +354,7 @@ pub(crate) fn compile(engine: &Engine, linker: &Linker<WasiStates>, back_path: &
 
 #[allow(dead_code)]
 pub struct LappState {
-    name: String,
+    name: LappName,
     store: Store<WasiStates>,
     instance: Instance,
     back_instance: Back,
@@ -367,12 +370,12 @@ impl LappState {
     /// A new instance of the compiled backend `pre`; the lapp settings are not its concern.
     pub(crate) async fn new(
         engine: &Engine,
-        name: String,
+        name: LappName,
         compiled: &Compiled,
         context: InstanceContext,
         memory_limit_bytes: usize,
     ) -> anyhow::Result<Self> {
-        let mut states = WasiStates::new(&name, context)?;
+        let mut states = WasiStates::new(name, context)?;
         states.limits = StoreLimitsBuilder::new().memory_size(memory_limit_bytes).build();
 
         let mut store = Store::new(engine, states);
@@ -450,5 +453,30 @@ impl LappState {
             .context("Failed to call http::handle function");
         self.store.data().flush_output();
         response
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use laplace_domain::lapp::name::LappName;
+    use laplace_settings::lapp::LappUserSettings;
+
+    use crate::Lapp;
+
+    #[test]
+    fn startup_active() {
+        let mut user_settings = LappUserSettings::default();
+        user_settings.set_autoload(true);
+        let lapp = Lapp::new(
+            LappName::new("test").unwrap(),
+            Default::default(),
+            user_settings,
+            Default::default(),
+            Default::default(),
+        );
+        assert!(lapp.is_startup_active());
+
+        lapp.user_settings.write().unwrap().set_autoload(false);
+        assert!(!lapp.is_startup_active());
     }
 }

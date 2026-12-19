@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 
+use laplace_domain::lapp::name::LappName;
 use laplace_settings::lapp::access::Permission;
 use laplace_settings::lapp::file::LappSettingsError;
 use thiserror::Error;
@@ -14,13 +15,13 @@ pub enum LappError {
     NotFound(String),
 
     #[error("Lapp '{0}' is not enabled")]
-    NotEnabled(String),
+    NotEnabled(LappName),
 
     #[error("Lapp '{0}' has no backend")]
-    NoBackend(String),
+    NoBackend(LappName),
 
     #[error("Lapp '{name}' is denied the permission '{}'", permission.as_str())]
-    PermissionDenied { name: String, permission: Permission },
+    PermissionDenied { name: LappName, permission: Permission },
 
     #[error("Failed to read the manifest '{}': {error}", path.display())]
     Manifest { path: PathBuf, error: LappSettingsError },
@@ -32,10 +33,10 @@ pub enum LappError {
     SaveUserSettings { path: PathBuf, error: LappSettingsError },
 
     #[error("Failed to start lapp '{name}': {error:#}")]
-    Start { name: String, error: anyhow::Error },
+    Start { name: LappName, error: anyhow::Error },
 
     #[error("Lapp '{name}' failed to initialize: {message}")]
-    Init { name: String, message: String },
+    Init { name: LappName, message: String },
 
     #[error("The lapp is not installed: {0}")]
     Install(String),
@@ -51,29 +52,29 @@ pub enum LappError {
     InstallIo(#[from] std::io::Error),
 
     #[error("Lapp '{0}' takes no messages of its frontend")]
-    NoMessageHandler(String),
+    NoMessageHandler(LappName),
 
     #[error("Lapp '{caller}' is denied the request to lapp '{target}': {reason}")]
     LappRequestDenied {
-        caller: String,
-        target: String,
+        caller: LappName,
+        target: LappName,
         reason: String,
     },
 
     #[error("Lapp '{name}' did not handle the request in {timeout_ms} ms")]
-    Timeout { name: String, timeout_ms: u64 },
+    Timeout { name: LappName, timeout_ms: u64 },
 
     #[error("Lapp '{0}' is busy")]
-    Busy(String),
+    Busy(LappName),
 
     #[error("Lapp '{0}' is terminated")]
-    Terminated(String),
+    Terminated(LappName),
 
     #[error("Lapp '{0}' is still stopping")]
-    Stopping(String),
+    Stopping(LappName),
 
     #[error("Lapp '{name}' failed to handle the request: {error:#}")]
-    Handle { name: String, error: wasmtime::Error },
+    Handle { name: LappName, error: wasmtime::Error },
 }
 
 impl From<LappError> for String {

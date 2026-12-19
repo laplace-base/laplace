@@ -142,7 +142,7 @@ pub const TERMINATE: &str = "terminate";
 pub async fn is_stopping(name: &str) -> bool {
     api::get_lapps()
         .await
-        .is_ok_and(|lapps| lapps.iter().any(|lapp| lapp.name == name && lapp.is_stopping))
+        .is_ok_and(|lapps| lapps.iter().any(|lapp| lapp.name.as_str() == name && lapp.is_stopping))
 }
 
 /// Terminates the backend of the lapp `name` if `params` of an action say so.
@@ -223,7 +223,7 @@ async fn stop(name: &str, terminate: bool) -> String {
             let current = api::get_lapps()
                 .await
                 .ok()
-                .and_then(|lapps| lapps.into_iter().find(|lapp| lapp.name == name));
+                .and_then(|lapps| lapps.into_iter().find(|lapp| lapp.name.as_str() == name));
             (current, Some(error))
         },
     };
@@ -350,7 +350,7 @@ async fn row(
     let current = api::get_lapps()
         .await
         .ok()
-        .and_then(|lapps| lapps.into_iter().find(|lapp| lapp.name == name));
+        .and_then(|lapps| lapps.into_iter().find(|lapp| lapp.name.as_str() == name));
     match current {
         Some(lapp) => item(&lapp, expanded, Some(&error)).render().into_inner(),
         None => rsx! {

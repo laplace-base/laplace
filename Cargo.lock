@@ -633,7 +633,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "38e9fbc53afcec54441422f1c596cd054655b32e70e1cbac956651b7b175a404"
 dependencies = [
  "async-trait",
- "convert_case",
+ "convert_case 0.6.0",
  "json5",
  "pathdiff",
  "ron",
@@ -716,6 +716,15 @@ name = "convert_case"
 version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ec182b0ca2f35d8fc196cf3404988fd8b8c739a4d270ff118a398feb0cbec1ca"
+dependencies = [
+ "unicode-segmentation",
+]
+
+[[package]]
+name = "convert_case"
+version = "0.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "633458d4ef8c78b72454de2d54fd6ab2e60f9e02be22f3c6104cdc8a4e0fceb9"
 dependencies = [
  "unicode-segmentation",
 ]
@@ -1155,10 +1164,12 @@ version = "2.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "799a97264921d8623a957f6c3b9011f3b5492f557bbb7a5a19b7fa6d06ba8dcb"
 dependencies = [
+ "convert_case 0.10.0",
  "proc-macro2",
  "quote",
  "rustc_version",
  "syn 2.0.119",
+ "unicode-xid",
 ]
 
 [[package]]
@@ -2812,6 +2823,7 @@ dependencies = [
  "http-body-util",
  "jni",
  "laplace-common-api",
+ "laplace-domain",
  "laplace-lar",
  "laplace-settings",
  "log",
@@ -2848,6 +2860,16 @@ dependencies = [
  "http",
  "http-serde",
  "serde",
+]
+
+[[package]]
+name = "laplace-domain"
+version = "0.1.0"
+dependencies = [
+ "derive_more",
+ "papaya",
+ "serde",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -2906,6 +2928,7 @@ name = "laplace-settings"
 version = "0.1.0"
 dependencies = [
  "config",
+ "laplace-domain",
  "semver",
  "serde",
  "serde_json",

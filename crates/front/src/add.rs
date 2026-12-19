@@ -294,7 +294,8 @@ fn inspection_view(inspection: &LarInspection) -> impl Renderable + '_ {
             // The button is at the right edge, as the update ones. The input has its label above it,
             // so the button is aligned with the bottom of the row — with the field itself.
             <div class=(SPLIT, " ", GAP_S, " wa-align-items-end")>
-                <Input name="name" value=(inspection.new_name.as_str()) label=(t!("add.name")) required=true />
+                @let name = inspection.new_name.as_ref().map(|name| name.as_str()).unwrap_or("");
+                <Input name="name" value=name label=(t!("add.name")) required=true />
                 <Button appearance=Outlined>(t!("add.install_new"))</Button>
             </div>
             // What a window has left at the origin of the name goes to the new lapp, unless it is

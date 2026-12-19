@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::{Context as _, anyhow};
+use laplace_domain::lapp::name::LappName;
 use laplace_settings::lapp::access::BackPermission;
 use log::Level;
 use wasmtime::StoreLimits;
@@ -69,7 +70,7 @@ pub struct WasiStates {
 }
 
 impl WasiStates {
-    pub fn new(lapp_name: &str, context: InstanceContext) -> anyhow::Result<Self> {
+    pub fn new(lapp_name: LappName, context: InstanceContext) -> anyhow::Result<Self> {
         // The stdout and stderr of the backend go into the host log.
         let stdout = LogOutput::new(lapp_name, Level::Info);
         let stderr = LogOutput::new(lapp_name, Level::Warn);

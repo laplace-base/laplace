@@ -26,6 +26,7 @@ futures = { workspace = true }
 http = { workspace = true }
 http-body-util = { workspace = true }
 laplace-common-api = { workspace = true }
+laplace-domain = { workspace = true }
 laplace-lar = { workspace = true }
 laplace-settings = { workspace = true, features = ["io"] }
 log = { workspace = true }

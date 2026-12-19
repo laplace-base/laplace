@@ -13,6 +13,7 @@ io = ["dep:config", "dep:thiserror", "dep:toml"]
 
 [dependencies]
 config = { workspace = true, optional = true }
+laplace-domain = { workspace = true }
 semver = { workspace = true }
 serde = { workspace = true }
 serde_with = { workspace = true }

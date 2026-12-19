@@ -24,18 +24,19 @@ pub enum LappSettingsError {
 pub type LappSettingsResult<T> = Result<T, LappSettingsError>;
 
 impl LappManifestSettings {
-    /// Reads the manifest of the lapp `lapp_name`; the host never writes it.
-    pub fn load(lapp_name: impl Into<String>, path: impl AsRef<Path>) -> LappSettingsResult<Self> {
-        Self::parse(lapp_name, &fs::read_to_string(path)?)
+    /// Reads the manifest of the lapp; the host never writes it.
+    pub fn load(path: impl AsRef<Path>) -> LappSettingsResult<Self> {
+        Self::parse(&fs::read_to_string(path)?)
     }
 
-    /// The manifest of the lapp `lapp_name` from its text, checked: of a file or of an archive.
-    pub fn parse(lapp_name: impl Into<String>, content: &str) -> LappSettingsResult<Self> {
-        let mut settings: Self = toml::from_str(content)?;
+    /// The manifest of the lapp from its text, checked: of a file or of an archive.
+    pub fn parse(content: &str) -> LappSettingsResult<Self> {
+        let settings: Self = toml::from_str(content)?;
         settings
             .required
             .validate_required()
             .map_err(LappSettingsError::Invalid)?;
+
         if let Some(id) = &settings.application.id
             && !lapp::install::is_valid_id(id)
         {
@@ -43,7 +44,7 @@ impl LappManifestSettings {
                 "the application id '{id}' is not a reverse domain name"
             )));
         }
-        settings.lapp_name = lapp_name.into();
+
         Ok(settings)
     }
 }
@@ -139,9 +140,8 @@ mod tests {
     #[test]
     fn load_manifest() {
         let dir = temp_dir("manifest");
-        let manifest = LappManifestSettings::load("notes", write_manifest(&dir)).unwrap();
+        let manifest = LappManifestSettings::load(write_manifest(&dir)).unwrap();
 
-        assert_eq!(manifest.name(), "notes");
         assert_eq!(manifest.application.version, "1.2.0");
         assert_eq!(manifest.title(), "Notes");
         assert_eq!(manifest.required.permissions.front, [FrontPermission::InvokeBack]);
@@ -160,7 +160,7 @@ mod tests {
     #[test]
     fn load_echo_manifest() {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/echo/manifest.toml");
-        let manifest = LappManifestSettings::load("echo", path).unwrap();
+        let manifest = LappManifestSettings::load(path).unwrap();
 
         assert_eq!(manifest.title(), "Echo");
         assert_eq!(manifest.required.permissions.front, [FrontPermission::InvokeBack]);
@@ -171,7 +171,7 @@ mod tests {
         let dir = temp_dir("missing-manifest");
 
         assert!(matches!(
-            LappManifestSettings::load("notes", dir.join("manifest.toml")),
+            LappManifestSettings::load(dir.join("manifest.toml")),
             Err(LappSettingsError::Io(_))
         ));
     }
@@ -180,7 +180,7 @@ mod tests {
     fn user_settings_round_trip() {
         let dir = temp_dir("user");
         let config_dir = dir.join("config");
-        let manifest = LappManifestSettings::load("notes", write_manifest(&dir)).unwrap();
+        let manifest = LappManifestSettings::load(write_manifest(&dir)).unwrap();
         let config_path = config_dir.join("notes.toml");
 
         let mut user = LappUserSettings::load(&config_path, &manifest).unwrap();
@@ -235,7 +235,7 @@ mod tests {
     #[test]
     fn update_without_changes_does_not_write() {
         let dir = temp_dir("no-write");
-        let manifest = LappManifestSettings::load("notes", write_manifest(&dir)).unwrap();
+        let manifest = LappManifestSettings::load(write_manifest(&dir)).unwrap();
         let config_path = dir.join("config").join("notes.toml");
 
         let mut user = LappUserSettings::load(&config_path, &manifest).unwrap();
@@ -251,7 +251,7 @@ mod tests {
     #[test]
     fn broken_user_settings_fail() {
         let dir = temp_dir("broken");
-        let manifest = LappManifestSettings::load("notes", write_manifest(&dir)).unwrap();
+        let manifest = LappManifestSettings::load(write_manifest(&dir)).unwrap();
         let config_path = dir.join("notes.toml");
 
         fs::write(&config_path, "enabled = ").unwrap();
@@ -271,20 +271,20 @@ mod tests {
         let path = dir.join("manifest.toml");
 
         fs::write(&path, "[application]\ntitle = \"T\"\n").unwrap();
-        assert_eq!(LappManifestSettings::load("t", &path).unwrap().application.id, None);
+        assert_eq!(LappManifestSettings::load(&path).unwrap().application.id, None);
 
         fs::write(
             &path,
             "[application]\nid = \"org.laplace.todo\"\npublisher = \"Laplace Team\"\n",
         )
         .unwrap();
-        let manifest = LappManifestSettings::load("t", &path).unwrap();
+        let manifest = LappManifestSettings::load(&path).unwrap();
         assert_eq!(manifest.application.id.as_deref(), Some("org.laplace.todo"));
         assert_eq!(manifest.application.publisher.as_deref(), Some("Laplace Team"));
 
         fs::write(&path, "[application]\nid = \"todo\"\n").unwrap();
         assert!(matches!(
-            LappManifestSettings::load("t", &path),
+            LappManifestSettings::load(&path),
             Err(LappSettingsError::Invalid(_))
         ));
         fs::remove_dir_all(dir).unwrap();

@@ -2,9 +2,10 @@ use std::sync::Arc;
 use std::time::Duration;
 use std::{fs, thread};
 
+use laplace_domain::lapp::name::{GlobalLappNames, LappName, LappNameError};
 use laplace_settings::laplace::LappsSettings;
 use laplace_settings::lapp::update::UpdateQuery;
-use laplace_settings::lapp::{self, LappInfo, LappSide};
+use laplace_settings::lapp::{LappInfo, LappSide};
 use papaya::HashMap;
 use tokio::runtime::{Handle, Runtime};
 use truba::Context;
@@ -41,11 +42,12 @@ fn start_epoch_ticker(engine: &Engine, interval: Duration) {
 /// is there from the registration of its lapp, its backend starts on demand.
 pub struct LappsManager {
     wasm: Arc<BackWasm>,
+    lapp_names: GlobalLappNames,
     /// The registry: lapps are added, replaced and removed while the platform runs.
-    lapps: HashMap<String, Arc<LappEntry>>,
+    lapps: HashMap<LappName, Arc<LappEntry>>,
     settings: LappsSettings,
     /// The actors of the lapps, by the lapp names.
-    ctx: Context<String>,
+    ctx: Context<LappName>,
     /// The runtime of the lapps; there until the manager is dropped.
     runtime: Option<Runtime>,
     queue_timeout: Duration,
@@ -100,6 +102,7 @@ impl LappsManager {
                     .unwrap_or(usize::MAX),
                 long_call: queue_timeout,
             }),
+            lapp_names: GlobalLappNames::default(),
             lapps: HashMap::new(),
             settings,
             ctx: Context::new(),
@@ -139,13 +142,13 @@ impl LappsManager {
                 continue;
             };
 
-            let Ok(lapp_name) = entry.file_name().into_string() else {
+            let Ok(file_name) = entry.file_name().into_string() else {
                 log::error!("Lapp name {:?} is not valid UTF-8", entry.file_name());
                 continue;
             };
 
             // Hidden entries are the service directories of a lapp update.
-            if lapp_name.starts_with('.') {
+            if file_name.starts_with('.') {
                 continue;
             }
 
@@ -155,28 +158,26 @@ impl LappsManager {
                 continue;
             }
 
-            if lapp::is_reserved(&lapp_name) {
-                log::debug!("Skip '{}': the name is reserved by the platform", lapp_dir.display());
-                continue;
-            }
-
-            if !lapp::is_valid_name(&lapp_name) {
-                log::error!(
-                    "Lapp name '{lapp_name}' is invalid: only a-z, 0-9 and '-', not at either end, at most {} \
-                     characters",
-                    lapp::MAX_NAME_LEN
-                );
-                continue;
-            }
+            let lapp_name = match manager.lapp_names.get_or_insert(&file_name) {
+                Ok(lapp_name) => lapp_name,
+                Err(LappNameError::ReservedName(_reserved)) => {
+                    log::debug!("Skip '{}': the name is reserved by the platform", lapp_dir.display());
+                    continue;
+                },
+                Err(err) => {
+                    log::error!("Lapp name '{file_name}' is invalid: {err}");
+                    continue;
+                },
+            };
 
             if let Some(allowed_lapps) = &manager.settings().allowed
-                && !allowed_lapps.contains(&lapp_name)
+                && !allowed_lapps.contains(&file_name)
             {
                 continue;
             }
 
             let Ok(lapp) = manager
-                .register(&lapp_name)
+                .register(lapp_name)
                 .inspect_err(|err| log::error!("Failed to register lapp '{lapp_name}': {err}"))
             else {
                 continue;
@@ -208,22 +209,31 @@ impl LappsManager {
     }
 
     /// The lapp `name` of the registry, with the way to its backend.
-    pub fn entry(&self, name: &str) -> Option<Arc<LappEntry>> {
+    pub fn get_entry(&self, name: &str) -> Option<Arc<LappEntry>> {
         self.lapps.pin().get(name).cloned()
     }
 
-    fn existing(&self, name: &str) -> LappResult<Arc<LappEntry>> {
-        self.entry(name).ok_or_else(|| LappError::NotFound(name.into()))
+    fn existing(&self, name: impl AsRef<str> + Into<String>) -> LappResult<Arc<LappEntry>> {
+        self.get_entry(name.as_ref())
+            .ok_or_else(|| LappError::NotFound(name.into()))
     }
 
-    /// The names of the registered lapps.
-    pub fn names(&self) -> Vec<String> {
+    /// The name of the lapp.
+    pub fn name(&self, name: impl AsRef<str>) -> Option<LappName> {
+        self.lapp_names.get(name.as_ref())
+    }
+
+    pub fn names(&self) -> &GlobalLappNames {
+        &self.lapp_names
+    }
+
+    pub fn registred_lapp_names(&self) -> Vec<LappName> {
         self.lapps.pin().keys().cloned().collect()
     }
 
     /// Whether the backend of the lapp `name` has an instance, or is getting one.
     pub fn is_running(&self, name: &str) -> bool {
-        self.entry(name).is_some_and(|lapp| lapp.is_running())
+        self.get_entry(name).is_some_and(|lapp| lapp.is_running())
     }
 
     /// The registered lapps, sorted by name.
@@ -240,7 +250,7 @@ impl LappsManager {
         if lapp.user_settings_read().enabled() {
             Ok(lapp)
         } else {
-            Err(LappError::NotEnabled(name.into()))
+            Err(LappError::NotEnabled(lapp.name()))
         }
     }
 
@@ -248,7 +258,7 @@ impl LappsManager {
     pub async fn restart_lapp(&self, name: &str) -> LappResult<()> {
         let lapp = self.existing(name)?;
         if !self.stop(&lapp).await {
-            return Err(LappError::Stopping(name.into()));
+            return Err(LappError::Stopping(lapp.name()));
         }
         lapp.back()?.start().await
     }
@@ -266,23 +276,22 @@ impl LappsManager {
     ///
     /// The actor of the caller takes no part: the request waits in the queue of the target only.
     pub async fn request_lapp(&self, caller: &str, requested: &str, request: Request) -> LappResult<Response> {
-        let deny = |target: &str, reason| LappError::LappRequestDenied {
-            caller: caller.into(),
-            target: target.into(),
-            reason,
-        };
+        let requested = self.existing(requested)?.name();
+        let caller_lapp = self.existing(caller)?.lapp().clone();
+        let caller = caller_lapp.name();
+
+        let deny = |target: LappName, reason| LappError::LappRequestDenied { caller, target, reason };
         let method = http::convert::to_method_name(&request.method);
         let path = request.uri.path_and_query.split('?').next().unwrap_or_default();
 
-        let caller_lapp = self.existing(caller)?.lapp().clone();
         let target = {
-            let user_settings = caller_lapp.user_settings_read();
-            if !user_settings.enabled() {
-                return Err(LappError::NotEnabled(caller.into()));
+            let caller_user_settings = caller_lapp.user_settings_read();
+            if !caller_user_settings.enabled() {
+                return Err(LappError::NotEnabled(caller));
             }
 
-            user_settings
-                .outgoing_target(&caller_lapp.manifest_settings, requested, method, path)
+            caller_user_settings
+                .outgoing_target(&caller_lapp.manifest_settings, requested.as_str(), method, path)
                 .map(str::to_owned)
                 .ok_or_else(|| {
                     deny(
@@ -291,27 +300,27 @@ impl LappsManager {
                     )
                 })?
         };
+
         // The lapp the manifest asks for, if the user has bound it to another one.
-        let bound = if target == requested {
+        let bound = if target == requested.as_str() {
             String::new()
         } else {
             format!(" (bound to '{requested}' of its manifest)")
         };
 
-        let Some(target_entry) = self.entry(&target) else {
-            return Err(LappError::NotFound(target));
-        };
+        let target_entry = self.get_entry(&target).ok_or_else(|| LappError::NotFound(target))?;
         let target_lapp = target_entry.lapp();
+        let target = target_lapp.name();
 
         {
-            let user_settings = target_lapp.user_settings_read();
-            if !user_settings.enabled() {
+            let target_user_settings = target_lapp.user_settings_read();
+            if !target_user_settings.enabled() {
                 return Err(LappError::NotEnabled(target));
             }
 
-            if !user_settings.allows_incoming(&target_lapp.manifest_settings, caller, method, path) {
+            if !target_user_settings.allows_incoming(&target_lapp.manifest_settings, caller.as_str(), method, path) {
                 return Err(deny(
-                    &target,
+                    target,
                     format!("lapp '{target}'{bound} does not take {method} {path} from it"),
                 ));
             }
@@ -327,7 +336,7 @@ impl LappsManager {
             .retain(|header| !header.name.eq_ignore_ascii_case(CALLER_HEADER));
         request.headers.push(Header {
             name: CALLER_HEADER.into(),
-            value: caller.into(),
+            value: caller.to_string().into(),
         });
         target_entry.back()?.request(request, self.queue_timeout).await
     }
@@ -424,15 +433,15 @@ impl LappsManager {
         if back.stop(self.stop_wait).await {
             Ok(Some(closing))
         } else {
-            Err(LappError::Stopping(lapp.name().into()))
+            Err(LappError::Stopping(lapp.name()))
         }
     }
 
     /// Reads the lapp `name` from the disk, puts it into the registry and starts the actor of its
     /// backend, if it has one. A lapp of the name that is there is to be taken out first
     /// ([`Self::unregister`]): the actor is known by the name.
-    pub(crate) fn register(&self, name: &str) -> LappResult<Arc<LappEntry>> {
-        let lapp_dir = self.settings.back_root.join(name);
+    pub(crate) fn register(&self, name: LappName) -> LappResult<Arc<LappEntry>> {
+        let lapp_dir = self.settings.back_root.join(name.as_str());
         let lapp = Arc::new(Lapp::read(&self.settings, name, &lapp_dir)?);
 
         let back = lapp.has_backend().then(|| {
@@ -449,13 +458,13 @@ impl LappsManager {
         });
 
         let entry = Arc::new(LappEntry::new(lapp, back));
-        self.lapps.pin().insert(name.into(), entry.clone());
+        self.lapps.pin().insert(name, entry.clone());
         Ok(entry)
     }
 
     /// Reads the lapp `name` from the disk anew, instead of the one in the registry.
-    pub async fn register_anew(&self, name: &str) -> LappResult<Arc<LappEntry>> {
-        if let Some(lapp) = self.entry(name) {
+    pub async fn register_anew(&self, name: LappName) -> LappResult<Arc<LappEntry>> {
+        if let Some(lapp) = self.get_entry(name.as_str()) {
             let _closing = self.close(&lapp).await?;
             self.unregister(name).await;
         }
@@ -466,12 +475,12 @@ impl LappsManager {
     /// compiled component: at once, not when the last holder of the entry lets it go, so that a lapp
     /// of the name can be registered next. A call in progress is waited for: a caller that must not
     /// wait stops the backend first ([`Self::close`]).
-    pub async fn unregister(&self, name: &str) {
-        let Some(lapp) = self.lapps.pin().remove(name).cloned() else {
+    pub async fn unregister(&self, name: LappName) {
+        let Some(lapp) = self.lapps.pin().remove(&name).cloned() else {
             return;
         };
         if lapp.back_handle().is_some() {
-            self.ctx.stop_actor(&name.to_owned()).await;
+            self.ctx.stop_actor(&name).await;
         }
     }
 }
@@ -501,8 +510,8 @@ mod tests {
         fs::write(lapp_dir.join("back.wasm"), "").unwrap();
 
         let manager = LappsManager::load(settings);
-        let name = "lapp".to_owned();
-        let entry = manager.entry(&name).unwrap();
+        let name = LappName::new("lapp").unwrap();
+        let entry = manager.get_entry(&name).unwrap();
         assert!(entry.back_handle().is_some());
         assert_eq!(manager.ctx.actor_tasks(&name).len(), 1);
 

@@ -9,7 +9,7 @@ use std::borrow::Cow;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
-use laplace_settings::lapp::VENDOR_NAME;
+use laplace_domain::lapp::name::ReservedLappName;
 use tauri::http::{Request, Response, StatusCode, header};
 use tauri::utils::assets::{AssetKey, AssetsIter, CspHash};
 use tauri::utils::mime_type::MimeType;
@@ -40,7 +40,7 @@ fn relative_path(path: &str) -> Option<&Path> {
 
 /// Whether `relative` is in the shared `vendor` assets, which every lapp reaches at `/vendor/`.
 fn is_vendor(relative: &Path) -> bool {
-    relative.components().next() == Some(Component::Normal(VENDOR_NAME.as_ref()))
+    relative.components().next() == Some(Component::Normal(ReservedLappName::VENDOR.as_ref()))
 }
 
 /// Whether the window of the lapp `lapp_name` may navigate to `url`: only within its own origin —
