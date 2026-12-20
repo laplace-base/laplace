@@ -1,0 +1,69 @@
+// The window of the probe: every button is a request to its backend through the `handle_http`
+// command of the host, and what comes back — an answer, an error, a pushed message — is a line of
+// the list, with the time it has taken.
+
+const { invoke, Channel } = window.__TAURI__.core;
+const encoder = new TextEncoder();
+const decoder = new TextDecoder();
+const log = document.getElementById("log");
+
+/** The text of bytes the host gives: an `ArrayBuffer`, or an array of numbers where the IPC is JSON. */
+const text = (bytes) => decoder.decode(bytes instanceof ArrayBuffer ? bytes : Uint8Array.from(bytes));
+
+/** Adds a line to the list; the returned function fills in how it has ended. */
+function line(title) {
+    const item = document.createElement("li");
+    item.className = "pending";
+    item.textContent = `${title} …`;
+    log.prepend(item);
+
+    const started = performance.now();
+    return (kind, result) => {
+        const elapsed = Math.round(performance.now() - started);
+        item.className = kind;
+        item.textContent = `${title} → ${result} (${elapsed} ms)`;
+    };
+}
+
+/** The path of a button: `{id}` is the value of the input `id`. */
+const path = (template) => template.replace(/\{(\w+)\}/g, (_, id) => document.getElementById(id).value);
+
+async function request(path) {
+    const done = line(`/${path}`);
+    const request = { method: "GET", uri: `/api/${path}`, version: "HTTP/1.1", headers: [], body: [] };
+    try {
+        const response = await invoke("handle_http", { request });
+        done("ok", `${response.status} ${text(response.body)}`);
+    } catch (err) {
+        done("error", err);
+    }
+}
+
+async function send(message) {
+    const done = line(`send '${message}'`);
+    try {
+        await invoke("send_to_back", { message: Array.from(encoder.encode(message)) });
+        done("ok", "sent");
+    } catch (err) {
+        done("error", err);
+    }
+}
+
+async function subscribe() {
+    const done = line("subscribe");
+    const channel = new Channel();
+    channel.onmessage = (message) => line("pushed")("pushed", text(message));
+    try {
+        await invoke("subscribe", { channel });
+        done("ok", "subscribed");
+    } catch (err) {
+        done("error", err);
+    }
+}
+
+for (const button of document.querySelectorAll("button[data-path]"))
+    button.addEventListener("click", () => request(path(button.dataset.path)));
+document.getElementById("send").addEventListener("click", () => send(document.getElementById("message").value));
+document.getElementById("clear").addEventListener("click", () => log.replaceChildren());
+
+subscribe();

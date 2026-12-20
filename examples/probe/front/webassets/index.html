@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="en">
+    <head>
+        <meta charset="UTF-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+        <title>Probe</title>
+        <link rel="icon" href="data:," />
+        <link rel="stylesheet" href="./app.css" />
+        <script type="module" src="./app.js"></script>
+    </head>
+    <body>
+        <h1>Probe</h1>
+        <p class="note">
+            Every button is a request to the backend. While one runs, the launcher shows the lapp as busy and can
+            stop or terminate it.
+        </p>
+
+        <section>
+            <h2>Calls</h2>
+            <div class="row">
+                <button data-path="ok">ok</button>
+                <button data-path="count">count</button>
+                <button data-path="previous">previous version</button>
+                <button data-path="print">print to the log</button>
+            </div>
+            <div class="row">
+                <input id="sleep" type="number" value="5000" aria-label="milliseconds" />
+                <button data-path="sleep?ms={sleep}">sleep, ms</button>
+            </div>
+            <div class="row">
+                <input id="compute" type="number" value="3000000000" aria-label="steps" />
+                <button data-path="compute?n={compute}">compute, steps</button>
+            </div>
+            <div class="row">
+                <button data-path="loop" class="danger">loop for ever</button>
+                <button data-path="query" class="danger">endless query</button>
+                <button data-path="alloc" class="danger">out of memory</button>
+                <button data-path="panic" class="danger">panic</button>
+            </div>
+        </section>
+
+        <section>
+            <h2>Files and network</h2>
+            <div class="row">
+                <input id="file" value="note.txt" aria-label="file name" />
+                <button data-path="write/{file}">write</button>
+                <button data-path="read/{file}">read</button>
+            </div>
+            <div class="row">
+                <input id="url" value="https://example.org/" aria-label="URL" />
+                <button data-path="fetch?url={url}">fetch</button>
+            </div>
+        </section>
+
+        <section>
+            <h2>Channel</h2>
+            <div class="row">
+                <button data-path="push">push from the backend</button>
+            </div>
+            <div class="row">
+                <input id="message" value="hello" aria-label="message" />
+                <button id="send">send to the backend</button>
+            </div>
+        </section>
+
+        <section>
+            <div class="row">
+                <h2>Answers</h2>
+                <button id="clear">clear</button>
+            </div>
+            <ol id="log"></ol>
+        </section>
+    </body>
+</html>

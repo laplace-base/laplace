@@ -189,6 +189,11 @@ dependencies = ["laplace-front"]
 env = { APP_NAME = "echo" }
 run_task = { name = ["front", "back"] }
 
+[tasks.probe]
+description = "The test backend with its window of buttons: to try the platform by hand, on a device too"
+env = { APP_NAME = "probe" }
+run_task = { name = ["static-front", "back"] }
+
 [tasks.todo]
 env = { APP_NAME = "todo" }
 run_task = { name = ["front", "back"] }

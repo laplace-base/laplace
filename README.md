@@ -22,6 +22,14 @@ builds, and `watchexec` for `cargo make watch`. Building the desktop app also ne
 system dependencies (on Debian/Ubuntu: `libwebkit2gtk-4.1-dev`, `libgtk-3-dev`, `libsoup-3.0-dev`,
 `librsvg2-dev`, `patchelf`).
 
+`Makefile.toml` loads the environment variables of the `.env` file in the repository root, and every
+task fails if the file is missing. It is not in the repository, so create it before the first build —
+an empty one will do:
+
+```sh
+touch .env
+```
+
 ### Desktop
 
 ```sh
@@ -75,7 +83,7 @@ cargo make android-log          # follow the app log from the device
 | `android-start` | `adb shell am start` of the main activity |
 | `android-dev` | `cargo tauri android dev` — debug build installed and run on a device with its log attached |
 
-To create keystore export the needed environment variables in the `.env` file:
+To create keystore set the needed environment variables in that `.env` file:
 
 ```sh
 ANDROID_KEYSTORE=android-release-key.jks

@@ -1,8 +1,12 @@
 [application]
 id = "org.laplace.probe"
 title = "Probe"
-description = "A test backend"
+description = "A test backend, with a window of buttons to drive it by hand"
 
 [required.permissions]
 front = ["invoke_back"]
-back = ["file_read", "file_write", "http"]
+back = ["file_read", "file_write", "http", "database"]
+
+# The hosts to fetch from are the user's to name.
+[required.network.http.back]
+user_hosts = true

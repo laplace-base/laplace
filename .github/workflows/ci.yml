@@ -40,6 +40,10 @@ jobs:
         with:
           tool: cargo-make
 
+      # `Makefile.toml` loads `.env`, the local settings of a developer, and fails without the file.
+      - name: Create the empty .env file
+        run: touch .env
+
       # `tauri::generate_context!` fails to compile when `frontend-dist` does not exist.
       - name: Create the frontend dist directory
         run: mkdir -p lapps/front
