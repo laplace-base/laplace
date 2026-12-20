@@ -256,8 +256,10 @@ description = "Stage the built lapps into the package assets, from where the app
 script_runner = "@duckscript"
 script = '''
 rm -r ${ANDROID_ASSETS_DIR}/lapps
-glob_cp ${FRONT_OUTPUT_DIR}/**/* ${ANDROID_ASSETS_DIR}/lapps/front/
-glob_cp ${BACK_OUTPUT_DIR}/**/* ${ANDROID_ASSETS_DIR}/lapps/back/
+glob_cp ${FRONT_OUTPUT_DIR}/laplace/**/* ${ANDROID_ASSETS_DIR}/lapps/front/laplace/
+glob_cp ${FRONT_OUTPUT_DIR}/vendor/**/* ${ANDROID_ASSETS_DIR}/lapps/front/vendor/
+# glob_cp ${FRONT_OUTPUT_DIR}/**/* ${ANDROID_ASSETS_DIR}/lapps/front/
+# glob_cp ${BACK_OUTPUT_DIR}/**/* ${ANDROID_ASSETS_DIR}/lapps/back/
 '''
 dependencies = ["lapps"]
 
@@ -403,3 +405,23 @@ dependencies = ["choose-profile", "test-backs"]
 [tasks.lint-test]
 run_task = "test"
 dependencies = ["lint"]
+
+[tasks.measure]
+description = "Print the cost of a lapp backend call: the ignored `measure_*` host tests, always in a release build"
+toolchain = "stable"
+command = "cargo"
+args = [
+    "test",
+    "--release",
+    "-p",
+    "laplace-app",
+    "--test",
+    "lapps",
+    "--",
+    "--ignored",
+    "--nocapture",
+    "--test-threads",
+    "1",
+    "measure",
+]
+dependencies = ["test-backs"]

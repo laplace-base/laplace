@@ -63,6 +63,7 @@ cargo make start     # run the already-built binary
 cargo make watch     # rebuild the front on change
 cargo make lint      # nightly fmt --check + clippy -D warnings
 cargo make test
+cargo make measure   # the cost of a lapp backend call, release build
 
 cargo make android   # build + sign + install + launch the APK on a connected device
 ```
@@ -95,7 +96,7 @@ built echo component copied in as each lapp's backend (`Fixture::lapp_with_back`
 out of memory on `/alloc`), so `cargo make test` first
 builds and deploys the components (`test-backs`); a new backend a test needs goes there too. Plain
 `cargo test` fails on a missing component. The `measure_*` tests there are ignored: they print the
-cost of a request and of the epoch yield for a release build.
+cost of a request and of computing backend code; `cargo make measure` runs them in a release build.
 
 ## Lapp backends at run time
 

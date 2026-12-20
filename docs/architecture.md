@@ -466,7 +466,9 @@ methods = [...] }`, без `ports` — любой порт. `lan` — частн
 1. В диалоге «Добавить лапп» лаунчера (`crates/front/src/add.rs`, `Dialog` и `FileInput` wingy)
    пользователь выбирает файл. Окно читает его и передаёт хосту сырым телом команды `inspect_lar`
    (имя файла — в заголовке `x-file-name`): плагины `dialog`/`fs` и `capabilities/` для этого не
-   нужны, на Android выбор файла — системный, через `<input type="file">` WebView.
+   нужны, на Android выбор файла — системный, через `<input type="file">` WebView. На Android у IPC
+   нет сырого тела: WebView шлёт сообщение через `postMessage`, и байты приходят в его JSON массивом
+   чисел — команда принимает оба вида (`body_bytes`).
 2. `inspect_lar` читает архив (`Lar::read`, лимиты), проверяет подпись и манифест
    (`LappManifestSettings::parse` — те же проверки, что при загрузке лаппа) и отвечает
    `LarInspection`: что это, что просит манифест, `InstallOptions`, свободное имя для нового лаппа

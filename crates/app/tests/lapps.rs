@@ -2516,8 +2516,7 @@ mod install {
     }
 }
 
-/// Not tests but measurements, for the release build:
-/// `cargo test --release -p laplace-app --test lapps -- --ignored --nocapture --test-threads 1 measure`.
+/// Not tests but measurements, for the release build: `cargo make measure`.
 mod measure {
     use super::*;
 

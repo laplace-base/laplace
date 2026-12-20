@@ -46,14 +46,22 @@ pub async fn send(message: Vec<u8>) -> Result<(), String> {
 pub async fn router(path: &str) -> String {
     let path = if path == "/api/" {
         let value = dom::existing::select_element_cast::<HtmlInputElement>("#uri-path input").value();
-        format!("/api/{}", value)
+        format!("/api/{}", String::from(js_sys::encode_uri_component(&value)))
     } else {
         path.into()
     };
 
     log::debug!("req: {path}");
 
-    let request = Request::get(path).build().expect_throw("Error building request");
+    let request = match Request::get(path.as_str()).build() {
+        Ok(request) => request,
+        Err(err) => {
+            log::error!("'{path}' is not a request: {err}");
+            return rsx! { <div>"Error: '" (path) "' is not a request: " (err.to_string())</div> }
+                .render()
+                .into_inner();
+        },
+    };
     let response = match request_back(&request).await {
         Ok(response) => {
             log::debug!("resp: {response}");

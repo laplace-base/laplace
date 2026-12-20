@@ -6,8 +6,8 @@
 //! URL that can tell the lapps apart. The built-in `tauri://` scheme serves nothing ([`NoAssets`]).
 
 use std::borrow::Cow;
-use std::fs;
 use std::path::{Component, Path, PathBuf};
+use std::{fs, io};
 
 use laplace_domain::lapp::name::ReservedLappName;
 use tauri::http::{Request, Response, StatusCode, header};
@@ -109,7 +109,17 @@ impl FsStoredAssets {
                 .body(content)
                 .expect("the response is valid"),
             Err(err) => {
-                log::warn!("Asset '{path}' is not read from '{}': {err}", file_path.display());
+                // The webview asks for the icon of every page by itself: a lapp without one is fine.
+                let level = if path == "/favicon.ico" && err.kind() == io::ErrorKind::NotFound {
+                    log::Level::Debug
+                } else {
+                    log::Level::Warn
+                };
+                log::log!(
+                    level,
+                    "Asset '{path}' is not read from '{}': {err}",
+                    file_path.display()
+                );
                 status(StatusCode::NOT_FOUND)
             },
         }

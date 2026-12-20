@@ -88,6 +88,19 @@ pub async fn update_lapp(
 /// The header of `inspect_lar` with the percent-encoded name of the archive file.
 pub const FILE_NAME_HEADER: &str = "x-file-name";
 
+/// The bytes of the body of a command. On Android there is no IPC that carries a raw body: the
+/// webview sends the bytes in the JSON of the message, as an array of numbers.
+fn body_bytes(body: &tauri::ipc::InvokeBody) -> Result<Vec<u8>, String> {
+    use serde::Deserialize as _;
+
+    match body {
+        tauri::ipc::InvokeBody::Raw(bytes) => Ok(bytes.clone()),
+        tauri::ipc::InvokeBody::Json(value) => {
+            Vec::<u8>::deserialize(value).map_err(|err| format!("The body of the command is not bytes: {err}"))
+        },
+    }
+}
+
 /// Reads and checks a lapp archive — the raw body of the command, the file the user has chosen in
 /// the launcher — tells what it is and what can be done with it, and keeps it for `install_lar`.
 #[tauri::command]
@@ -97,10 +110,7 @@ pub async fn inspect_lar(
     request: tauri::ipc::Request<'_>,
 ) -> Result<LarInspection, String> {
     require_launcher(webview_window.label(), "inspect_lar").map_err(reject)?;
-    let tauri::ipc::InvokeBody::Raw(content) = request.body() else {
-        return Err(reject("The archive is not sent as the raw body"));
-    };
-    let content = content.clone();
+    let content = body_bytes(request.body()).map_err(reject)?;
     let file_name = request
         .headers()
         .get(FILE_NAME_HEADER)
@@ -447,6 +457,26 @@ fn raise(_window: &tauri::WebviewWindow, name: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn body_is_bytes_raw_or_as_json_numbers() {
+        use tauri::ipc::InvokeBody;
+
+        assert_eq!(body_bytes(&InvokeBody::Raw(vec![1, 2, 255])), Ok(vec![1, 2, 255]));
+        assert_eq!(
+            body_bytes(&InvokeBody::Json(serde_json::json!([1, 2, 255]))),
+            Ok(vec![1, 2, 255])
+        );
+        assert_eq!(body_bytes(&InvokeBody::Json(serde_json::json!([]))), Ok(Vec::new()));
+
+        for not_bytes in [
+            serde_json::json!({ "a": 1 }),
+            serde_json::json!([1, 256]),
+            serde_json::json!("lar"),
+        ] {
+            assert!(body_bytes(&InvokeBody::Json(not_bytes.clone())).is_err(), "{not_bytes}");
+        }
+    }
 
     #[test]
     fn only_the_launcher_window_passes() {
