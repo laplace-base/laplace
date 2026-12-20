@@ -1,5 +1,9 @@
 //! A test backend:
 //! - loops forever on /loop
+//! - sleeps for `<ms>` milliseconds on /sleep?ms=<ms> and tells so
+//! - runs an endless database query on /query and tells how it has ended
+//! - computes for `<n>` steps on /compute?n=<n> and tells the result
+//! - counts its calls on /count: the number is of the instance, in its memory
 //! - runs out of memory on /alloc
 //! - tells the last init version on /previous
 //! - prints on /print
@@ -10,15 +14,23 @@
 //! - pushes `pushed` to its window on /push and tells how it went; sends a message of the window back as `echo:
 //!   <message>`
 
-use std::fs;
 use std::hint::black_box;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Duration;
+use std::{fs, thread};
 
 use laplace_back_api::http::{Request, Response};
-use laplace_back_api::{Lapp, api_path, front, http_client};
+use laplace_back_api::{Lapp, api_path, database, front, http_client};
 
 /// The `previous_version` the last `init` was given.
 static PREVIOUS_VERSION: Mutex<Option<String>> = Mutex::new(None);
+
+/// The calls of /count of this instance.
+static COUNT: AtomicU32 = AtomicU32::new(0);
+
+/// A query that never ends by itself.
+const ENDLESS_QUERY: &str = "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c) SELECT count(*) FROM c";
 
 struct Probe;
 
@@ -46,6 +58,32 @@ impl Lapp for Probe {
                 #[allow(clippy::empty_loop)]
                 loop {}
             },
+            Some("/sleep") => {
+                let ms = request
+                    .uri()
+                    .query()
+                    .and_then(|query| query.strip_prefix("ms=")?.parse().ok())
+                    .unwrap_or(0);
+                thread::sleep(Duration::from_millis(ms));
+                "slept".into()
+            },
+            Some("/query") => match database::query_row(ENDLESS_QUERY, &[]) {
+                Ok(_) => "ok".into(),
+                Err(err) => format!("error: {}", err.message()),
+            },
+            Some("/compute") => {
+                let steps: u64 = request
+                    .uri()
+                    .query()
+                    .and_then(|query| query.strip_prefix("n=")?.parse().ok())
+                    .unwrap_or(0);
+                let mut value = 0u64;
+                for step in 0..steps {
+                    value = black_box(value.wrapping_mul(31).wrapping_add(step));
+                }
+                value.to_string()
+            },
+            Some("/count") => (COUNT.fetch_add(1, Ordering::Relaxed) + 1).to_string(),
             Some("/alloc") => {
                 let memory = vec![1u8; 1 << 30];
                 black_box(&memory);

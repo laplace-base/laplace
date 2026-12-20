@@ -1,9 +1,10 @@
 use std::fmt::Display;
 
+use laplace_domain::lapp::name::{LappName, ReservedLappName};
 use laplace_settings::lapp::access::{FrontPermission, Permission};
 use laplace_settings::lapp::install::{Removed, WebDataCleaning};
 use laplace_settings::lapp::update::UpdateQuery;
-use laplace_settings::lapp::{self, LappInfo, LappSide};
+use laplace_settings::lapp::{LappInfo, LappSide};
 use tauri::webview::{DownloadEvent, NewWindowResponse, PageLoadEvent};
 use tauri::{AppHandle, Manager as _, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
@@ -30,7 +31,7 @@ pub fn set_lang(webview_window: WebviewWindow, state: tauri::State<State>, lang:
 ///
 /// Every such command lives in this module and calls it first.
 pub fn require_launcher(window_label: &str, command: &'static str) -> LappResult<()> {
-    if lapp::is_main(window_label) {
+    if ReservedLappName::check_launcher(window_label) {
         Ok(())
     } else {
         Err(LappError::LauncherOnly {
@@ -52,8 +53,8 @@ pub fn get_lapps(webview_window: WebviewWindow, state: tauri::State<State>) -> R
     Ok(state.lapps.lapps())
 }
 
-/// Runs off the main thread: it writes the user settings file and waits for a call in progress
-/// to stop the backend.
+/// Writes the user settings file and stops the backend if the change needs it. The lapp whose
+/// backend is still busy is told as stopping: the launcher asks whether to wait or to terminate it.
 #[tauri::command]
 pub async fn update_lapp(
     app: AppHandle,
@@ -61,17 +62,8 @@ pub async fn update_lapp(
     query: UpdateQuery,
 ) -> Result<LappInfo, String> {
     require_launcher(webview_window.label(), "update_lapp").map_err(reject)?;
-    let handle = app.clone();
-    let (lapp_info, updated) = tauri::async_runtime::spawn_blocking(move || {
-        handle
-            .state::<State>()
-            .lapps()
-            .update_lapp(query)
-            .map(|(lapp, updated)| (lapp.info(&updated.lapp_name), updated))
-    })
-    .await
-    .map_err(|err| reject(format!("The lapp update task has failed: {err}")))?
-    .map_err(reject)?;
+    let (lapp, updated) = app.state::<State>().lapps.update_lapp(query).await.map_err(reject)?;
+    let lapp_info = lapp.info();
 
     // The policy of a page is fixed when it loads, so an open window takes the new one on reload.
     let changes_csp = updated.changes_hosts_of(LappSide::Front)
@@ -96,6 +88,34 @@ pub async fn update_lapp(
 /// The header of `inspect_lar` with the percent-encoded name of the archive file.
 pub const FILE_NAME_HEADER: &str = "x-file-name";
 
+/// The key of the JSON body of a command with its bytes in base64.
+pub const BASE64_BODY_KEY: &str = "base64";
+
+/// The bytes of the body of a command. Not every IPC carries a raw body — on Android none does —
+/// and the message of the webview is then JSON: the bytes of the launcher turn into
+/// `{"base64": "…"}` in it. An array of numbers, which is what a `Uint8Array` becomes in that JSON
+/// by itself, is taken too.
+fn body_bytes(body: &tauri::ipc::InvokeBody) -> Result<Vec<u8>, String> {
+    use base64::Engine as _;
+    use serde::Deserialize as _;
+
+    const NOT_BYTES_MESSAGE: &str = "The body of the command is not bytes";
+
+    match body {
+        tauri::ipc::InvokeBody::Raw(bytes) => Ok(bytes.clone()),
+        tauri::ipc::InvokeBody::Json(value) => match value.get(BASE64_BODY_KEY) {
+            Some(encoded) => base64::engine::general_purpose::STANDARD
+                .decode(
+                    encoded
+                        .as_str()
+                        .ok_or_else(|| format!("{NOT_BYTES_MESSAGE}: base64 is not a string"))?,
+                )
+                .map_err(|err| format!("{NOT_BYTES_MESSAGE}: {err}")),
+            None => Vec::<u8>::deserialize(value).map_err(|err| format!("{NOT_BYTES_MESSAGE}: {err}")),
+        },
+    }
+}
+
 /// Reads and checks a lapp archive — the raw body of the command, the file the user has chosen in
 /// the launcher — tells what it is and what can be done with it, and keeps it for `install_lar`.
 #[tauri::command]
@@ -105,10 +125,7 @@ pub async fn inspect_lar(
     request: tauri::ipc::Request<'_>,
 ) -> Result<LarInspection, String> {
     require_launcher(webview_window.label(), "inspect_lar").map_err(reject)?;
-    let tauri::ipc::InvokeBody::Raw(content) = request.body() else {
-        return Err(reject("The archive is not sent as the raw body"));
-    };
-    let content = content.clone();
+    let content = body_bytes(request.body()).map_err(reject)?;
     let file_name = request
         .headers()
         .get(FILE_NAME_HEADER)
@@ -149,9 +166,8 @@ pub async fn install_lar(
     // a lapp is left to the installation to refuse.
     if let InstallAction::New(name) = &action
         && clean_web_data
-        && lapp::is_valid_name(name)
-        && !lapp::is_reserved(name)
-        && app.state::<State>().lapps().lapp(name).is_none()
+        && LappName::validate(name).is_ok()
+        && app.state::<State>().lapps.get_entry(name).is_none()
     {
         clean_origin(&app, name).await.map_err(|err| {
             reject(format!(
@@ -159,24 +175,27 @@ pub async fn install_lar(
             ))
         })?;
     }
-    let handle = app.clone();
-    let install_action = action.clone();
-    let info = tauri::async_runtime::spawn_blocking(move || {
-        let state = handle.state::<State>();
-        let pending = state.pending_lar.lock().unwrap_or_else(|err| err.into_inner()).take();
-        let pending = pending.ok_or_else(|| LappError::Install("no archive has been inspected".into()))?;
-        state.lapps.install_lar(
+    let state = app.state::<State>();
+    let pending = state.pending_lar.lock().unwrap_or_else(|err| err.into_inner()).take();
+    let pending = pending
+        .ok_or_else(|| LappError::Install("no archive has been inspected".into()))
+        .map_err(reject)?;
+    let installed = state
+        .lapps
+        .install_lar(
             &pending.content,
             &pending.file_name,
             &digest,
-            &install_action,
+            &action,
             clean_web_data,
             state.assets.root(),
         )
-    })
-    .await
-    .map_err(|err| reject(format!("The lapp installation task has failed: {err}")))?
-    .map_err(reject)?;
+        .await;
+    // The archive is kept for the next try: the user waits for the backend or terminates it.
+    if matches!(installed, Err(LappError::Stopping(_))) {
+        *state.pending_lar.lock().unwrap_or_else(|err| err.into_inner()) = Some(pending);
+    }
+    let info = installed.map_err(reject)?;
 
     match action {
         InstallAction::New(name) => crate::register_lapp_scheme(&app, &name).map_err(reject)?,
@@ -204,8 +223,9 @@ pub fn removal_info(
 }
 
 /// Removes the lapp `name`, closing its window; its data only with `remove_data`, and only that of
-/// its default data directory; what its window kept at its origin only with `clean_web_data`. Runs
-/// off the main thread: it waits for a call in progress to stop the backend.
+/// its default data directory; what its window kept at its origin only with `clean_web_data`.
+/// Nothing is removed while the backend is still busy: the launcher asks whether to wait or to
+/// terminate it, and removes again.
 #[tauri::command]
 pub async fn remove_lapp(
     app: AppHandle,
@@ -222,15 +242,12 @@ pub async fn remove_lapp(
             .unwrap_or_else(|err| log::warn!("Failed to close the window of lapp '{name}': {err}"));
     }
 
-    let handle = app.clone();
-    let lapp_name = name.clone();
-    let data = tauri::async_runtime::spawn_blocking(move || {
-        let state = handle.state::<State>();
-        state.lapps.remove_lapp(&lapp_name, remove_data, state.assets.root())
-    })
-    .await
-    .map_err(|err| reject(format!("The lapp removal task has failed: {err}")))?
-    .map_err(reject)?;
+    let state = app.state::<State>();
+    let data = state
+        .lapps
+        .remove_lapp(&name, remove_data, state.assets.root())
+        .await
+        .map_err(reject)?;
 
     let web_data = if clean_web_data {
         match clean_origin(&app, &name).await {
@@ -254,7 +271,7 @@ const CLEAN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 /// `web_data_cleaned`. The name is forgotten as a leftover only if everything is cleared.
 async fn clean_origin(app: &AppHandle, name: &str) -> Result<(), String> {
     let state = app.state::<State>();
-    if !lapp::is_valid_name(name) || lapp::is_reserved(name) || state.lapps().lapp(name).is_some() {
+    if LappName::validate(name).is_err() || state.lapps.get_entry(name).is_some() {
         return Err(format!("'{name}' is not a removed lapp"));
     }
     // The scheme of a lapp removed by hand while the platform ran is not there yet.
@@ -341,19 +358,21 @@ pub async fn clean_web_data(app: AppHandle, webview_window: WebviewWindow, name:
     clean_origin(&app, &name).await.map_err(reject)
 }
 
-/// Runs off the main thread: it waits for a call in progress to stop the backend.
+/// Stops the backend of the lapp `name` after the calls in its queue. The lapp whose backend is
+/// still busy is told as stopping: asked again, the command waits for the same stop.
 #[tauri::command]
 pub async fn stop_lapp(app: AppHandle, webview_window: WebviewWindow, name: String) -> Result<LappInfo, String> {
     require_launcher(webview_window.label(), "stop_lapp").map_err(reject)?;
-    tauri::async_runtime::spawn_blocking(move || {
-        app.state::<State>()
-            .lapps()
-            .stop_lapp(&name)
-            .map(|lapp| lapp.info(&name))
-    })
-    .await
-    .map_err(|err| reject(format!("The lapp stop task has failed: {err}")))?
-    .map_err(reject)
+    let lapp = app.state::<State>().lapps.stop_lapp(&name).await.map_err(reject)?;
+    Ok(lapp.info())
+}
+
+/// Stops the backend of the lapp `name` at once, interrupting its call in progress.
+#[tauri::command]
+pub async fn terminate_lapp(app: AppHandle, webview_window: WebviewWindow, name: String) -> Result<LappInfo, String> {
+    require_launcher(webview_window.label(), "terminate_lapp").map_err(reject)?;
+    let lapp = app.state::<State>().lapps.terminate_lapp(&name).await.map_err(reject)?;
+    Ok(lapp.info())
 }
 
 /// Async, since building a window in a synchronous command deadlocks on Windows.
@@ -366,7 +385,7 @@ pub async fn open_lapp(
 ) -> Result<(), String> {
     require_launcher(webview_window.label(), "open_lapp").map_err(reject)?;
     log::debug!("Open lapp: {name}");
-    let title = state.lapps().check_open(name).map_err(reject)?.title(name);
+    let title = state.lapps.check_open(name).map_err(reject)?.title();
 
     // The window label is the lapp name — that is what `handle_http` routes by — so a lapp has a
     // single window, and opening it again raises the one that is there instead of failing on the
@@ -455,10 +474,41 @@ mod tests {
     use super::*;
 
     #[test]
+    fn body_is_bytes_raw_or_as_json_numbers() {
+        use tauri::ipc::InvokeBody;
+
+        assert_eq!(body_bytes(&InvokeBody::Raw(vec![1, 2, 255])), Ok(vec![1, 2, 255]));
+        assert_eq!(
+            body_bytes(&InvokeBody::Json(serde_json::json!([1, 2, 255]))),
+            Ok(vec![1, 2, 255])
+        );
+        assert_eq!(body_bytes(&InvokeBody::Json(serde_json::json!([]))), Ok(Vec::new()));
+        assert_eq!(
+            body_bytes(&InvokeBody::Json(serde_json::json!({ "base64": "AQL/" }))),
+            Ok(vec![1, 2, 255])
+        );
+        assert_eq!(
+            body_bytes(&InvokeBody::Json(serde_json::json!({ "base64": "" }))),
+            Ok(Vec::new())
+        );
+
+        for not_bytes in [
+            serde_json::json!({ "a": 1 }),
+            serde_json::json!([1, 256]),
+            serde_json::json!("lar"),
+            serde_json::json!({ "base64": "not base64!" }),
+            serde_json::json!({ "base64": 1 }),
+        ] {
+            assert!(body_bytes(&InvokeBody::Json(not_bytes.clone())).is_err(), "{not_bytes}");
+        }
+    }
+
+    #[test]
     fn only_the_launcher_window_passes() {
-        assert!(require_launcher(lapp::MAIN_NAME, "get_lapps").is_ok());
+        assert!(require_launcher(ReservedLappName::LAUNCHER, "get_lapps").is_ok());
 
         assert!(require_launcher("echo", "stop_lapp").is_err());
+        assert!(require_launcher("echo", "terminate_lapp").is_err());
         assert!(require_launcher("echo", "set_lang").is_err());
         assert!(require_launcher("echo", "inspect_lar").is_err());
         assert!(require_launcher("echo", "install_lar").is_err());

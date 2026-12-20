@@ -13,10 +13,12 @@ use std::path::{Component, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 use std::{fs, io, path};
 
+use laplace_domain::lapp::name::LappName;
+use laplace_domain::lapp::name::owned::LappNameOwned;
 use laplace_lar::{Lar, Limits, fingerprint, hex};
 use laplace_settings::lapp::install::{ArchiveIdentity, InstallOptions, InstallSettings, install_options};
 pub use laplace_settings::lapp::install::{InstallAction, LarInspection, RemovalInfo, RemovedData};
-use laplace_settings::lapp::{self, LappInfo, LappManifestSettings, LappUserSettings};
+use laplace_settings::lapp::{LappInfo, LappManifestSettings, LappUserSettings};
 
 use crate::lapps::{LappError, LappResult, LappsManager};
 
@@ -24,7 +26,7 @@ struct Checked {
     lar: Lar,
     manifest: LappManifestSettings,
     publisher: Option<String>,
-    proposed_name: String,
+    proposed_name: Option<LappNameOwned>,
     options: InstallOptions,
 }
 
@@ -43,7 +45,7 @@ impl LappsManager {
         let manifest = str::from_utf8(lar.manifest())
             .map_err(|_| install_error("the manifest is not UTF-8"))
             .and_then(|content| {
-                LappManifestSettings::parse("", content).map_err(|err| install_error(format!("the manifest: {err}")))
+                LappManifestSettings::parse(content).map_err(|err| install_error(format!("the manifest: {err}")))
             })?;
 
         // The file name, else the last label of the id, else nothing: the user names the lapp.
@@ -52,9 +54,7 @@ impl LappsManager {
         let proposed_name = [Some(by_file), by_id]
             .into_iter()
             .flatten()
-            .find(|name| lapp::is_valid_name(name) && !lapp::is_reserved(name))
-            .unwrap_or_default()
-            .to_owned();
+            .find_map(|name| LappNameOwned::new(name).ok());
 
         let lapps = self.lapps();
         let installed: Vec<_> = lapps.iter().map(LappInfo::installed).collect();
@@ -63,7 +63,7 @@ impl LappsManager {
                 id: manifest.application.id.as_deref(),
                 publisher: publisher.as_deref(),
                 version: &manifest.application.version,
-                proposed_name: &proposed_name,
+                proposed_name: proposed_name.as_ref(),
             },
             &installed,
         );
@@ -78,23 +78,18 @@ impl LappsManager {
     }
 
     /// A free name by `proposed`: itself, or with `-2`, `-3`, …
-    fn free_name(&self, proposed: &str) -> String {
-        if proposed.is_empty() {
-            return String::new();
-        }
+    fn free_name(&self, proposed: LappNameOwned) -> LappNameOwned {
+        let taken = self.registred_lapp_names();
+        let is_not_taken = |proposed: &LappNameOwned| !taken.iter().any(|name| name.as_str() == proposed.as_str());
 
-        let lapps = self.guard();
-        let taken = lapps.names().collect::<Vec<_>>();
-        (1..)
-            .map(|n| {
-                if n == 1 {
-                    proposed.to_owned()
-                } else {
-                    format!("{proposed}-{n}")
-                }
-            })
-            .find(|name| !taken.contains(&name.as_str()))
-            .expect("a free name")
+        if is_not_taken(&proposed) {
+            proposed
+        } else {
+            (1..)
+                .map(|n| LappNameOwned::new(format!("{proposed}-{n}")).expect("Lapp name must be correct"))
+                .find(is_not_taken)
+                .expect("a free name")
+        }
     }
 
     /// Reads and checks the archive `content` of the file `file_name`, and tells what can be done
@@ -109,7 +104,7 @@ impl LappsManager {
             publisher_name: application.publisher.clone(),
             publisher_fingerprint: checked.lar.verify()?.map(fingerprint),
             required: checked.manifest.required.clone(),
-            new_name: self.free_name(&checked.proposed_name),
+            new_name: checked.proposed_name.map(|proposed_name| self.free_name(proposed_name)),
             web_data_leftovers: self.web_data_leftovers(),
             digest: hex(&checked.lar.digest()),
             options: checked.options,
@@ -119,7 +114,7 @@ impl LappsManager {
     /// Installs the archive `content` — the one inspected, by `digest` — as `action` says, into the
     /// lapp roots and `front_root`, and registers the lapp. The rules are checked anew. With
     /// `clean_web_data`, the first page of the window of a new lapp clears the data of its origin.
-    pub fn install_lar(
+    pub async fn install_lar(
         &self,
         content: &[u8],
         file_name: &str,
@@ -133,7 +128,6 @@ impl LappsManager {
             return Err(install_error("the archive is not the one that was inspected"));
         }
 
-        let lapps = self.guard();
         let (name, is_update) = match action {
             InstallAction::Update(name) => {
                 let candidate = checked
@@ -148,14 +142,22 @@ impl LappsManager {
                 }
             },
             InstallAction::New(name) => {
-                if !lapp::is_valid_name(name) || lapp::is_reserved(name) {
+                if LappName::validate(name).is_err() {
                     return Err(install_error(format!("'{name}' cannot name a lapp")));
                 }
-                if lapps.lapp(name).is_some() || self.settings().back_root.join(name).exists() {
+                if self.get_entry(name).is_some() || self.settings().back_root.join(name).exists() {
                     return Err(install_error(format!("the name '{name}' is taken")));
                 }
                 (name, false)
             },
+        };
+
+        // The backend of an updated lapp stops before anything changes on the disk, and stays
+        // stopped until the new one is registered: a running one would keep the old component.
+        let installed = self.get_entry(name).filter(|_| is_update);
+        let _closing = match &installed {
+            Some(lapp) => self.close(lapp).await?,
+            None => None,
         };
 
         let back_root = self.settings().back_root.clone();
@@ -174,8 +176,8 @@ impl LappsManager {
         // The decisions of the user: kept by an update, initial for a new lapp — whatever a removed
         // lapp of the name has left.
         let config_path = self.settings().user_config_path(name);
-        let mut user_settings = match lapps.lapp(name) {
-            Some(lapp) if is_update => lapp.user_settings_read().clone(),
+        let mut user_settings = match &installed {
+            Some(lapp) => lapp.lapp().user_settings_read().clone(),
             _ => {
                 // The window of a new lapp clears the data of its origin on its first page only if
                 // the user has said so.
@@ -194,10 +196,14 @@ impl LappsManager {
                 .map_or(0, |time| time.as_secs()),
         });
 
-        // The backend stops before its files go: a running one would keep the old component.
-        lapps.unregister(name);
+        let lapp_name = self
+            .names()
+            .get_or_insert(name)
+            .map_err(|err| LappError::Install(err.to_string()))?;
+
+        self.unregister(lapp_name).await;
         for root in roots {
-            switch(root, name)?;
+            switch(root, lapp_name.as_str())?;
         }
         user_settings
             .save(&config_path)
@@ -206,7 +212,7 @@ impl LappsManager {
                 error,
             })?;
 
-        let info = lapps.register(name)?.info(name);
+        let info = self.register(lapp_name)?.info();
         self.remember_web_data();
         Ok(info)
     }
@@ -247,7 +253,7 @@ fn has_entries(dir: &Path) -> bool {
 
 impl LappsManager {
     fn check_removable(name: &str) -> LappResult<()> {
-        if lapp::is_valid_name(name) && !lapp::is_reserved(name) {
+        if LappName::validate(name).is_ok() {
             Ok(())
         } else {
             Err(LappError::Remove(format!("'{name}' is not a lapp that can be removed")))
@@ -273,8 +279,7 @@ impl LappsManager {
         let default_data_dir = self.settings().data_root.join(name);
         let has_default_data = has_entries(&default_data_dir);
 
-        let lapps = self.guard();
-        let Some(lapp) = lapps.lapp(name) else {
+        let Some(lapp) = self.get_entry(name) else {
             return if self.lapp_paths(name, front_root).iter().any(|path| path.exists()) {
                 Ok(RemovalInfo {
                     name: name.into(),
@@ -290,7 +295,7 @@ impl LappsManager {
             };
         };
 
-        let info = lapp.info(name);
+        let info = lapp.info();
         // Outside of the default directory: absolute, or relative through `..` — by where the paths
         // lead, not by how they are written.
         let data_dir = resolved(&info.user_settings.data_dir(&self.settings().data_root, name));
@@ -307,16 +312,20 @@ impl LappsManager {
         })
     }
 
-    /// Removes the lapp `name`: out of the registry — its backend stops, waiting for a call in
-    /// progress — then its back and front directories with the leftovers of its installations, then
+    /// Removes the lapp `name`: its backend stops — nothing is removed until it has — then the lapp
+    /// goes out of the registry, then its back and front directories with the leftovers of its installations, then
     /// the decisions of the user about it, so that the next lapp of the name inherits nothing.
     ///
     /// The data in its default data directory is removed only with `remove_data`; a data directory
     /// outside of the default one is never touched. A name that is not in the registry is removed
     /// too, if a failed removal has left something of it.
-    pub fn remove_lapp(&self, name: &str, remove_data: bool, front_root: &Path) -> LappResult<RemovedData> {
+    pub async fn remove_lapp(&self, name: &str, remove_data: bool, front_root: &Path) -> LappResult<RemovedData> {
         let info = self.removal_info(name, front_root)?;
-        self.guard().unregister(name);
+        if let Some(lapp_entry) = self.get_entry(name) {
+            let lapp_name = lapp_entry.lapp.name;
+            let _closing = self.close(&lapp_entry).await?;
+            self.unregister(lapp_name).await;
+        }
 
         for path in self.lapp_paths(name, front_root) {
             let removed = if path.is_dir() {

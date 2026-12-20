@@ -14,7 +14,7 @@
 use std::path::{Path, PathBuf};
 use std::{fs, io};
 
-use laplace_settings::lapp;
+use laplace_domain::lapp::name::{LappName, ReservedLappName};
 use tauri::http::{Response, header};
 
 use crate::lapps::LappsManager;
@@ -38,7 +38,7 @@ pub fn clean_label(lapp_name: &str) -> String {
 pub fn cleaned_name(label: &str) -> Option<&str> {
     label
         .strip_prefix(CLEAN_LABEL_PREFIX)
-        .filter(|name| lapp::is_valid_name(name))
+        .filter(|name| LappName::validate(name).is_ok())
 }
 
 /// The path of the cleaning script in the origin of every lapp: reserved by the platform.
@@ -70,11 +70,7 @@ pub fn page(csp: &str, then_start: bool) -> Response<Vec<u8>> {
 }
 
 pub fn script(csp: &str) -> Response<Vec<u8>> {
-    response(
-        "text/javascript",
-        include_str!("./clean/clean.js").to_owned(),
-        csp,
-    )
+    response("text/javascript", include_str!("./clean/clean.js").to_owned(), csp)
 }
 
 fn read_names(path: &Path) -> Vec<String> {
@@ -111,7 +107,7 @@ fn write_names(path: &Path, names: &[String]) -> io::Result<()> {
 
 impl LappsManager {
     fn web_data_config_path(&self) -> PathBuf {
-        self.settings().user_config_path(lapp::MAIN_NAME)
+        self.settings().user_config_path(ReservedLappName::LAUNCHER)
     }
 
     /// Remembers that the windows of the lapps of the registry may keep data: at startup, and when
@@ -121,9 +117,9 @@ impl LappsManager {
         let mut names = read_names(&config_path);
         let known = names.len();
 
-        for name in self.guard().names() {
-            if !names.iter().any(|known| known == name) {
-                names.push(name.to_owned());
+        for lapp_name in self.registred_lapp_names() {
+            if !names.iter().any(|name| name == lapp_name.as_str()) {
+                names.push(lapp_name.into());
             }
         }
 
@@ -136,10 +132,9 @@ impl LappsManager {
 
     /// The names whose windows may have left data though there is no such lapp any more, sorted.
     pub fn web_data_leftovers(&self) -> Vec<String> {
-        let lapps = self.guard();
         let mut names: Vec<_> = read_names(&self.web_data_config_path())
             .into_iter()
-            .filter(|name| lapp::is_valid_name(name) && !lapp::is_reserved(name) && lapps.lapp(name).is_none())
+            .filter(|name| LappName::validate(name).is_ok() && self.get_entry(name).is_none())
             .collect();
         names.sort();
         names.dedup();
@@ -148,7 +143,7 @@ impl LappsManager {
 
     /// Forgets the leftover `name`: its origin is cleaned. A lapp of the registry is not forgotten.
     pub fn forget_web_data(&self, name: &str) {
-        if self.guard().lapp(name).is_some() {
+        if self.get_entry(name).is_some() {
             return;
         }
 

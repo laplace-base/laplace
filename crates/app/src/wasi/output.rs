@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll};
 
 use bytes::Bytes;
+use laplace_domain::lapp::name::LappName;
 use log::Level;
 use tokio::io::AsyncWrite;
 use wasmtime_wasi::async_trait;
@@ -87,7 +88,7 @@ type LogLineWriter = LineWriter<Box<dyn FnMut(&str) + Send>>;
 pub struct LogOutput(Arc<Mutex<LogLineWriter>>);
 
 impl LogOutput {
-    pub fn new(lapp_name: &str, level: Level) -> Self {
+    pub fn new(lapp_name: LappName, level: Level) -> Self {
         let target = format!("lapp::{lapp_name}");
         let sink = Box::new(move |line: &str| log::log!(target: &target, level, "{line}"));
 

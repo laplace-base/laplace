@@ -6,10 +6,11 @@ use std::{env, fs, process, thread};
 use laplace_app_lib::api::http::{HttpError, process_http};
 use laplace_app_lib::{LappError, LappsManager, State};
 use laplace_common_api::http::{Request, StatusCode};
+use laplace_domain::lapp::name::ReservedLappName;
 use laplace_settings::laplace::LappsSettings;
 use laplace_settings::lapp::access::{FrontPermission, Permission};
 use laplace_settings::lapp::update::UpdateQuery;
-use laplace_settings::lapp::{LappSide, LappUserSettings, MAIN_NAME, VENDOR_NAME};
+use laplace_settings::lapp::{BackState, LappSide, LappUserSettings};
 
 const MANIFEST: &str = r#"
 [application]
@@ -18,6 +19,18 @@ title = "Test"
 [required.permissions]
 front = ["invoke_back"]
 "#;
+
+/// How long a command of the tests waits for a backend to stop.
+const STOP_WAIT: Duration = Duration::from_millis(300);
+
+/// Waits until `happened`: for what the actor of a lapp does without being waited for.
+async fn wait_for(what: &str, happened: impl Fn() -> bool) {
+    let started = Instant::now();
+    while !happened() {
+        assert!(started.elapsed() < Duration::from_secs(120), "{what}");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
 
 /// Temporary lapp roots; every lapp with a backend runs the built echo component.
 struct Fixture {
@@ -34,7 +47,7 @@ impl Fixture {
             back_root: root.join("back"),
             config_root: root.join("config"),
             data_root: root.join("data"),
-            call_timeout_ms: 500,
+            runtime_threads: Some(2),
             memory_limit_mb: 64,
             ..Default::default()
         };
@@ -44,6 +57,12 @@ impl Fixture {
 
     fn settings(&self) -> &LappsSettings {
         &self.settings
+    }
+
+    /// With the platform settings changed by `change`.
+    fn with(mut self, change: impl FnOnce(&mut LappsSettings)) -> Self {
+        change(&mut self.settings);
+        self
     }
 
     fn lapp(self, name: &str, manifest: &str, back: bool, user_config: Option<&str>) -> Self {
@@ -76,7 +95,7 @@ impl Fixture {
     fn state(&self) -> State {
         State::new(
             laplace_app_lib::lang::Lang::new("en".into(), None),
-            LappsManager::load(self.settings().clone()),
+            LappsManager::load(self.settings().clone()).with_stop_wait(STOP_WAIT),
             std::sync::Arc::new(laplace_app_lib::assets::FsStoredAssets::new(self.root.join("front"))),
         )
     }
@@ -92,65 +111,65 @@ impl Drop for Fixture {
     }
 }
 
-fn get(state: &State, lapp_name: &str) -> Result<String, HttpError> {
+async fn get(state: &State, lapp_name: &str) -> Result<String, HttpError> {
     let request = Request::get("/api/hello").build().unwrap();
-    let response = process_http(state, lapp_name, request)?;
+    let response = process_http(state, lapp_name, request).await?;
 
     assert_eq!(response.status, StatusCode::OK);
 
     Ok(String::from_utf8(response.body).unwrap())
 }
 
-#[test]
-fn echo_responds_to_get() {
+#[tokio::test]
+async fn echo_responds_to_get() {
     let fixture = Fixture::new("echo").lapp("echo", MANIFEST, true, None);
     let state = fixture.state();
 
-    assert_eq!(get(&state, "echo").unwrap(), "Echo :////api/hello");
+    assert_eq!(get(&state, "echo").await.unwrap(), "Echo :////api/hello");
 }
 
-#[test]
-fn request_to_missing_lapp_fails() {
+#[tokio::test]
+async fn request_to_missing_lapp_fails() {
     let fixture = Fixture::new("missing");
     let state = fixture.state();
 
     assert!(matches!(
-        get(&state, "missing"),
+        get(&state, "missing").await,
         Err(HttpError::Lapp(LappError::NotFound(name))) if name == "missing"
     ));
 }
 
-#[test]
-fn lapp_without_user_settings_has_the_initial_ones() {
+#[tokio::test]
+async fn lapp_without_user_settings_has_the_initial_ones() {
     let fixture = Fixture::new("initial").lapp("fresh", MANIFEST, true, None);
     let state = fixture.state();
 
     {
-        let lapps = state.lapps();
-        let lapp = lapps.lapp("fresh").unwrap();
-        let user = lapp.user_settings_read();
+        let lapps = &state.lapps;
+        let lapp = lapps.get_entry("fresh").unwrap();
+        let user = lapp.lapp().user_settings_read();
         assert!(user.enabled());
         assert!(!user.autoload());
     }
     assert!(!state.lapps.is_running("fresh"));
-    assert!(get(&state, "fresh").is_ok());
+    assert!(get(&state, "fresh").await.is_ok());
     assert!(!fixture.settings().user_config_path("fresh").exists());
 }
 
-#[test]
-fn disabled_lapp_fails() {
+#[tokio::test]
+async fn disabled_lapp_fails() {
     let fixture = Fixture::new("disabled").lapp("off", MANIFEST, true, Some("[application]\nenabled = false\n"));
     let state = fixture.state();
 
     assert!(matches!(
-        get(&state, "off"),
-        Err(HttpError::Lapp(LappError::NotEnabled(name))) if name == "off"
+        get(&state, "off").await,
+        Err(HttpError::Lapp(LappError::NotEnabled(name))) if name.as_str() == "off"
     ));
     assert!(!state.lapps.is_running("off"));
 }
 
-#[test]
-fn autoload_starts_at_load_and_the_rest_on_first_request() {
+#[tokio::test]
+async fn autoload_starts_at_load_and_the_rest_on_first_request() {
     let user_config = |autoload| {
         format!("[application]\nautoload = {autoload}\n\n[allowed.permissions]\nfront = [\"invoke_back\"]\n")
     };
@@ -159,49 +178,56 @@ fn autoload_starts_at_load_and_the_rest_on_first_request() {
         .lapp("lazy", MANIFEST, true, Some(&user_config(false)));
     let state = fixture.state();
 
-    assert!(state.lapps.is_running("eager"));
+    wait_for("the autoloaded backend starts", || {
+        state
+            .lapps
+            .lapps()
+            .iter()
+            .any(|lapp| lapp.name.as_str() == "eager" && lapp.back_state == BackState::Running)
+    })
+    .await;
     assert!(!state.lapps.is_running("lazy"));
 
-    assert!(get(&state, "lazy").is_ok());
+    assert!(get(&state, "lazy").await.is_ok());
     assert!(state.lapps.is_running("lazy"));
 }
 
-#[test]
-fn lapp_without_back_fails() {
+#[tokio::test]
+async fn lapp_without_back_fails() {
     let fixture = Fixture::new("no-back").lapp("front-only", MANIFEST, false, None);
     let state = fixture.state();
 
     assert!(matches!(
-        get(&state, "front-only"),
-        Err(HttpError::Lapp(LappError::NoBackend(name))) if name == "front-only"
+        get(&state, "front-only").await,
+        Err(HttpError::Lapp(LappError::NoBackend(name))) if name.as_str() == "front-only"
     ));
 }
 
-#[test]
-fn launcher_is_not_a_registered_lapp() {
-    let fixture = Fixture::new("launcher").lapp(MAIN_NAME, MANIFEST, true, None);
+#[tokio::test]
+async fn launcher_is_not_a_registered_lapp() {
+    let fixture = Fixture::new("launcher").lapp(ReservedLappName::LAUNCHER, MANIFEST, true, None);
     let state = fixture.state();
 
-    assert!(state.lapps().lapp(MAIN_NAME).is_none());
+    assert!(state.lapps.get_entry(ReservedLappName::LAUNCHER).is_none());
     assert!(matches!(
-        get(&state, MAIN_NAME),
-        Err(HttpError::Lapp(LappError::NotFound(name))) if name == MAIN_NAME
+        get(&state, ReservedLappName::LAUNCHER).await,
+        Err(HttpError::Lapp(LappError::NotFound(name))) if name == ReservedLappName::LAUNCHER
     ));
 }
 
-#[test]
-fn lapp_without_invoke_back_is_denied() {
+#[tokio::test]
+async fn lapp_without_invoke_back_is_denied() {
     let fixture = Fixture::new("denied")
         .lapp("revoked", MANIFEST, true, Some("[allowed.permissions]\nfront = []\n"))
         .lapp("unrequired", "[application]\ntitle = \"Test\"\n", true, None);
     let state = fixture.state();
 
     for lapp_name in ["revoked", "unrequired"] {
-        let err = get(&state, lapp_name).unwrap_err();
+        let err = get(&state, lapp_name).await.unwrap_err();
         assert!(matches!(
             &err,
             HttpError::Lapp(LappError::PermissionDenied { name, permission: Permission::Front(FrontPermission::InvokeBack) })
-                if name == lapp_name
+                if name.as_str() == lapp_name
         ));
         assert_eq!(
             err.to_string(),
@@ -211,25 +237,26 @@ fn lapp_without_invoke_back_is_denied() {
     }
 }
 
-#[test]
-fn lapp_with_unreadable_settings_is_skipped() {
+#[tokio::test]
+async fn lapp_with_unreadable_settings_is_skipped() {
     let fixture = Fixture::new("unreadable")
         .lapp("bad-manifest", "[application\n", true, None)
         .lapp("bad-user-config", MANIFEST, true, Some("enabled = "))
         .lapp("good", MANIFEST, true, None);
     let state = fixture.state();
 
-    assert!(state.lapps().lapp("bad-manifest").is_none());
-    assert!(state.lapps().lapp("bad-user-config").is_none());
-    assert!(get(&state, "good").is_ok());
+    assert!(state.lapps.get_entry("bad-manifest").is_none());
+    assert!(state.lapps.get_entry("bad-user-config").is_none());
+    assert!(get(&state, "good").await.is_ok());
 }
 
-#[test]
-fn get_lapps_lists_registered_lapps_by_name() {
+#[tokio::test]
+async fn get_lapps_lists_registered_lapps_by_name() {
     let fixture = Fixture::new("get-lapps")
         .lapp("second", MANIFEST, true, Some("[application]\nautoload = true\n"))
         .lapp("first", MANIFEST, true, None);
     let state = fixture.state();
+    wait_for("the autoloaded backend starts", || state.lapps.is_running("second")).await;
 
     let lapps = state.lapps.lapps();
     let names: Vec<_> = lapps.iter().map(|lapp| lapp.name.as_str()).collect();
@@ -246,74 +273,78 @@ fn get_lapps_lists_registered_lapps_by_name() {
     assert!(second.is_running);
 }
 
-#[test]
-fn disabling_stops_the_lapp() {
+#[tokio::test]
+async fn disabling_stops_the_lapp() {
     let fixture = Fixture::new("disable").lapp("echo", MANIFEST, true, None);
 
     let state = fixture.state();
     let manifest_path = fixture.settings().manifest_path("echo");
     let config_path = fixture.settings().user_config_path("echo");
 
-    assert!(get(&state, "echo").is_ok());
+    assert!(get(&state, "echo").await.is_ok());
     assert!(state.lapps.is_running("echo"));
 
     let query = UpdateQuery::new("echo").enabled(false);
-    assert_eq!(state.lapps().update_lapp(query.clone()).unwrap().1, query);
+    assert_eq!(state.lapps.update_lapp(query.clone()).await.unwrap().1, query);
 
     assert!(!state.lapps.is_running("echo"));
     assert_eq!(fs::read_to_string(&manifest_path).unwrap(), MANIFEST);
     let manifest = state.lapps.lapps().remove(0).manifest_settings;
     assert!(!LappUserSettings::load(&config_path, &manifest).unwrap().enabled());
     assert!(matches!(
-        get(&state, "echo"),
+        get(&state, "echo").await,
         Err(HttpError::Lapp(LappError::NotEnabled(_)))
     ));
 }
 
-#[test]
-fn revoking_invoke_back_stops_the_lapp() {
+#[tokio::test]
+async fn revoking_invoke_back_stops_the_lapp() {
     let fixture = Fixture::new("revoke").lapp("echo", MANIFEST, true, None);
     let state = fixture.state();
 
-    assert!(get(&state, "echo").is_ok());
+    assert!(get(&state, "echo").await.is_ok());
 
     let query = UpdateQuery::new("echo").deny_permission(FrontPermission::InvokeBack);
-    assert_eq!(state.lapps().update_lapp(query.clone()).unwrap().1, query);
+    assert_eq!(state.lapps.update_lapp(query.clone()).await.unwrap().1, query);
 
     assert!(!state.lapps.is_running("echo"));
     assert!(matches!(
-        get(&state, "echo"),
+        get(&state, "echo").await,
         Err(HttpError::Lapp(LappError::PermissionDenied { .. }))
     ));
 }
 
-#[test]
-fn update_without_changes_keeps_everything() {
+#[tokio::test]
+async fn update_without_changes_keeps_everything() {
     let fixture = Fixture::new("no-op").lapp("echo", MANIFEST, true, None);
     let state = fixture.state();
 
-    assert!(get(&state, "echo").is_ok());
+    assert!(get(&state, "echo").await.is_ok());
 
     let (_info, updated) = state
-        .lapps()
+        .lapps
         .update_lapp(
             UpdateQuery::new("echo")
                 .enabled(true)
                 .allow_permission(FrontPermission::InvokeBack),
         )
+        .await
         .unwrap();
     assert!(!updated.is_applied());
     assert!(state.lapps.is_running("echo"));
     assert!(!fixture.settings().user_config_path("echo").exists());
 
     assert!(matches!(
-        state.lapps().update_lapp(UpdateQuery::new("missing").enabled(false)),
+        state
+            .lapps
+            .update_lapp(UpdateQuery::new("missing").enabled(false))
+            .await,
         Err(LappError::NotFound(_))
     ));
 }
 
-#[test]
-fn window_title_falls_back_to_the_manifest_and_the_name() {
+#[tokio::test]
+async fn window_title_falls_back_to_the_manifest_and_the_name() {
     let fixture = Fixture::new("title")
         .lapp("renamed", MANIFEST, true, Some("[application]\ntitle = \"Mine\"\n"))
         .lapp(
@@ -325,91 +356,452 @@ fn window_title_falls_back_to_the_manifest_and_the_name() {
         .lapp("untitled", "[application]\n", true, None);
     let state = fixture.state();
 
-    let title = |name| state.lapps().check_open(name).unwrap().title(name);
+    let title = |name| state.lapps.check_open(name).unwrap().title();
     assert_eq!(title("renamed"), "Mine");
     assert_eq!(title("untitled-user"), "Test");
     assert_eq!(title("untitled"), "untitled");
 }
 
-#[test]
-fn vendor_is_not_a_registered_lapp() {
-    let fixture = Fixture::new("vendor").lapp(VENDOR_NAME, MANIFEST, true, None);
+#[tokio::test]
+async fn vendor_is_not_a_registered_lapp() {
+    let fixture = Fixture::new("vendor").lapp(ReservedLappName::VENDOR, MANIFEST, true, None);
     let state = fixture.state();
 
-    assert!(state.lapps().lapp(VENDOR_NAME).is_none());
+    assert!(state.lapps.get_entry(ReservedLappName::VENDOR).is_none());
 }
 
-#[test]
-fn restarted_backend_is_not_compiled_again() {
+#[tokio::test]
+async fn restarted_backend_is_not_compiled_again() {
     let fixture = Fixture::new("compiled-once").lapp("echo", MANIFEST, true, None);
     let state = fixture.state();
 
-    assert!(get(&state, "echo").is_ok());
+    assert!(get(&state, "echo").await.is_ok());
 
     // Without the component file only the compiled backend can answer.
     fs::remove_file(fixture.settings().back_root.join("echo/back.wasm")).unwrap();
     for enabled in [false, true] {
         state
-            .lapps()
+            .lapps
             .update_lapp(UpdateQuery::new("echo").enabled(enabled))
+            .await
             .unwrap();
     }
     assert!(!state.lapps.is_running("echo"));
 
-    assert_eq!(get(&state, "echo").unwrap(), "Echo :////api/hello");
+    assert_eq!(get(&state, "echo").await.unwrap(), "Echo :////api/hello");
     assert!(state.lapps.is_running("echo"));
 }
 
-fn request(state: &State, lapp_name: &str, path: &str) -> Result<String, HttpError> {
+async fn request(state: &State, lapp_name: &str, path: &str) -> Result<String, HttpError> {
     let request = Request::get(format!("/api/{path}")).build().unwrap();
-    let response = process_http(state, lapp_name, request)?;
+    let response = process_http(state, lapp_name, request).await?;
     Ok(String::from_utf8(response.body).unwrap())
 }
 
-#[test]
-fn endless_call_is_interrupted_and_the_lapp_recovers() {
+/// The decisions of a lapp whose calls have a deadline.
+const DEADLINE_USER: &str =
+    "[application]\ncall_timeout_ms = 500\n\n[allowed.permissions]\nfront = [\"invoke_back\"]\n";
+
+#[tokio::test]
+async fn endless_call_is_interrupted_at_the_deadline_of_the_lapp_and_the_lapp_recovers() {
     let fixture = Fixture::new("deadline")
-        .lapp_with_back("probe", MANIFEST, Some("probe"), None)
+        .lapp_with_back("probe", MANIFEST, Some("probe"), Some(DEADLINE_USER))
         .lapp("echo", MANIFEST, true, None);
-    let state = Arc::new(fixture.state());
+    let state = fixture.state();
 
-    // Compiled beforehand, so that only the call itself is timed.
-    assert_eq!(request(&state, "probe", "ok").unwrap(), "ok");
+    // Compiled beforehand, so that only the calls themselves are timed.
+    assert_eq!(request(&state, "probe", "ok").await.unwrap(), "ok");
+    assert!(get(&state, "echo").await.is_ok());
 
-    let looping = {
-        let state = state.clone();
-        thread::spawn(move || {
-            let started = Instant::now();
-            (request(&state, "probe", "loop"), started.elapsed())
-        })
-    };
+    let started = Instant::now();
+    let (result, echo) = tokio::join!(
+        request(&state, "probe", "loop"),
+        // Another lapp is not held up by the endless call.
+        async {
+            let echo = get(&state, "echo").await;
+            (echo, started.elapsed())
+        }
+    );
+    assert_eq!(echo.0.unwrap(), "Echo :////api/hello");
+    assert!(echo.1 < Duration::from_millis(400), "{:?}", echo.1);
 
-    // Another lapp is not held up by the endless call.
-    assert_eq!(get(&state, "echo").unwrap(), "Echo :////api/hello");
-
-    let (result, elapsed) = looping.join().unwrap();
     assert!(
-        matches!(result, Err(HttpError::Lapp(LappError::Timeout { ref name, timeout_ms: 500 })) if name == "probe"),
+        matches!(result, Err(HttpError::Lapp(LappError::Timeout { name, timeout_ms: 500 })) if name.as_str() == "probe"),
         "{result:?}"
     );
-    assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
+    assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
     assert!(!state.lapps.is_running("probe"));
 
-    assert_eq!(request(&state, "probe", "ok").unwrap(), "ok");
+    assert_eq!(request(&state, "probe", "ok").await.unwrap(), "ok");
 }
 
-#[test]
-fn memory_beyond_the_limit_fails_the_call_only() {
+#[tokio::test]
+async fn memory_beyond_the_limit_fails_the_call_only() {
     let fixture = Fixture::new("memory").lapp_with_back("probe", MANIFEST, Some("probe"), None);
     let state = fixture.state();
 
     assert!(matches!(
-        request(&state, "probe", "alloc"),
+        request(&state, "probe", "alloc").await,
         Err(HttpError::Lapp(LappError::Handle { .. }))
     ));
     assert!(!state.lapps.is_running("probe"));
 
-    assert_eq!(request(&state, "probe", "ok").unwrap(), "ok");
+    assert_eq!(request(&state, "probe", "ok").await.unwrap(), "ok");
+}
+
+/// The decisions of a probe with every permission its manifest asks for.
+const PROBE_USER: &str = "[allowed.permissions]\nfront = [\"invoke_back\"]\nback = [\"database\", \"http\"]\n";
+
+/// A probe that may use its database and reach the local server at `port`.
+fn busy_fixture(test: &str, port: u16) -> Fixture {
+    let manifest = format!(
+        "[application]\ntitle = \"Test\"\n\n[required.permissions]\nfront = [\"invoke_back\"]\nback = [\"database\", \
+         \"http\"]\n\n[required.network.http.back]\nhosts = [\"127.0.0.1:{port}\"]\ntimeout_ms = 60000\n"
+    );
+    let user = format!("{PROBE_USER}\n[allowed.network.http.back]\nhosts = [\"127.0.0.1:{port}\"]\n");
+    Fixture::new(test).lapp_with_back("probe", &manifest, Some("probe"), Some(&user))
+}
+
+fn is_error(result: &Result<String, HttpError>, expected: fn(&LappError) -> bool) -> bool {
+    matches!(result, Err(HttpError::Lapp(err)) if expected(err))
+}
+
+fn is_terminated(result: &Result<String, HttpError>) -> bool {
+    is_error(
+        result,
+        |err| matches!(err, LappError::Terminated(name) if name.as_str() == "probe"),
+    )
+}
+
+fn is_busy(result: &Result<String, HttpError>) -> bool {
+    is_error(
+        result,
+        |err| matches!(err, LappError::Busy(name) if name.as_str() == "probe"),
+    )
+}
+
+async fn pause(ms: u64) {
+    tokio::time::sleep(Duration::from_millis(ms)).await;
+}
+
+#[tokio::test]
+async fn calls_of_a_lapp_go_one_by_one_and_of_different_lapps_together() {
+    for threads in [1, 2] {
+        let fixture = Fixture::new(&format!("order-{threads}"))
+            .lapp_with_back("probe", MANIFEST, Some("probe"), None)
+            .lapp_with_back("other", MANIFEST, Some("probe"), None)
+            .lapp("echo", MANIFEST, true, None)
+            .with(|settings| settings.runtime_threads = Some(threads));
+        let state = fixture.state();
+        for lapp in ["probe", "other", "echo"] {
+            assert!(request(&state, lapp, "ok").await.is_ok());
+        }
+
+        let started = Instant::now();
+        let (first, second) = tokio::join!(
+            request(&state, "probe", "sleep?ms=300"),
+            request(&state, "probe", "sleep?ms=300")
+        );
+        assert_eq!((first.unwrap(), second.unwrap()), ("slept".into(), "slept".into()));
+        assert!(
+            started.elapsed() >= Duration::from_millis(600),
+            "{:?}",
+            started.elapsed()
+        );
+
+        let started = Instant::now();
+        let (first, second) = tokio::join!(
+            request(&state, "probe", "sleep?ms=300"),
+            request(&state, "other", "sleep?ms=300")
+        );
+        assert_eq!((first.unwrap(), second.unwrap()), ("slept".into(), "slept".into()));
+        assert!(
+            started.elapsed() < Duration::from_millis(550),
+            "{:?}",
+            started.elapsed()
+        );
+
+        // A lapp that computes holds a thread of the runtime until it is done or terminated: with
+        // a thread to spare another lapp answers meanwhile, on the only thread it waits.
+        let started = Instant::now();
+        let (looping, echo) = tokio::join!(request(&state, "probe", "loop"), async {
+            pause(50).await;
+            let echo = tokio::time::timeout(Duration::from_millis(500), get(&state, "echo")).await;
+            let answered = started.elapsed();
+            state.lapps.terminate_lapp("probe").await.unwrap();
+            (echo, answered)
+        });
+        assert!(is_terminated(&looping), "{looping:?}");
+        match (threads, echo.0) {
+            (1, echo) => assert!(echo.is_err(), "{echo:?}"),
+            (_, echo) => assert_eq!(echo.unwrap().unwrap(), "Echo :////api/hello"),
+        }
+        assert!(echo.1 < Duration::from_secs(1), "{threads} threads: {:?}", echo.1);
+        // The thread is free again.
+        assert_eq!(get(&state, "echo").await.unwrap(), "Echo :////api/hello");
+    }
+}
+
+#[tokio::test]
+async fn stop_waits_for_the_calls_before_it_and_the_next_request_starts_the_backend_anew() {
+    let fixture = Fixture::new("stop-waits")
+        .lapp_with_back("probe", MANIFEST, Some("probe"), None)
+        .with(|settings| settings.queue_timeout_ms = 200);
+    let state = fixture.state();
+    assert_eq!(request(&state, "probe", "count").await.unwrap(), "1");
+
+    let (sleeping, waits) = tokio::join!(request(&state, "probe", "sleep?ms=1000"), async {
+        pause(50).await;
+        // The stop is in the queue for longer than a request may be, and every asking waits for it.
+        let mut waits = 0;
+        loop {
+            let lapp = state.lapps.stop_lapp("probe").await.unwrap();
+            if !lapp.is_stopping() {
+                assert!(!lapp.is_running());
+                break waits;
+            }
+            assert!(lapp.is_running());
+            waits += 1;
+        }
+    });
+    assert_eq!(sleeping.unwrap(), "slept");
+    assert!(waits >= 2, "{waits}");
+
+    // The count is of a new instance.
+    assert_eq!(request(&state, "probe", "count").await.unwrap(), "1");
+    assert!(state.lapps.is_running("probe"));
+}
+
+#[tokio::test]
+async fn stop_of_a_busy_backend_is_told_as_stopping_until_it_is_terminated() {
+    let fixture = Fixture::new("stop-terminate").lapp_with_back("probe", MANIFEST, Some("probe"), None);
+    let state = fixture.state();
+    assert_eq!(request(&state, "probe", "ok").await.unwrap(), "ok");
+
+    let (looping, ()) = tokio::join!(request(&state, "probe", "loop"), async {
+        pause(50).await;
+        let info = state.lapps.stop_lapp("probe").await.unwrap().info();
+        assert!(info.is_stopping && info.is_running);
+        assert_eq!(info.back_state, BackState::Busy);
+        assert!(
+            info.busy_ms.is_some_and(|ms| ms >= STOP_WAIT.as_millis() as u64),
+            "{:?}",
+            info.busy_ms
+        );
+
+        let started = Instant::now();
+        let info = state.lapps.terminate_lapp("probe").await.unwrap().info();
+        assert!(started.elapsed() < Duration::from_secs(1), "{:?}", started.elapsed());
+        assert!(!info.is_stopping && !info.is_running);
+        assert_eq!((info.back_state, info.busy_ms), (BackState::Stopped, None));
+    });
+    assert!(is_terminated(&looping), "{looping:?}");
+
+    assert_eq!(request(&state, "probe", "ok").await.unwrap(), "ok");
+}
+
+#[tokio::test]
+async fn terminate_interrupts_whatever_the_backend_does() {
+    let port = http_server(false);
+    let fixture = busy_fixture("terminate", port);
+    let state = fixture.state();
+    assert_eq!(request(&state, "probe", "ok").await.unwrap(), "ok");
+
+    let fetch = format!("fetch?url=http://127.0.0.1:{port}/");
+    for path in ["loop", "sleep?ms=60000", &fetch, "query"] {
+        let (call, queued, ()) = tokio::join!(
+            request(&state, "probe", path),
+            // In the queue behind the call: refused with it.
+            async {
+                pause(50).await;
+                request(&state, "probe", "ok").await
+            },
+            async {
+                pause(200).await;
+                let started = Instant::now();
+                state.lapps.terminate_lapp("probe").await.unwrap();
+                assert!(
+                    started.elapsed() < Duration::from_secs(1),
+                    "{path}: {:?}",
+                    started.elapsed()
+                );
+            }
+        );
+        assert!(is_terminated(&call), "{path}: {call:?}");
+        assert!(is_terminated(&queued), "{path}: {queued:?}");
+        assert!(!state.lapps.is_running("probe"));
+
+        assert_eq!(request(&state, "probe", "ok").await.unwrap(), "ok", "{path}");
+    }
+
+    // Nothing to interrupt: the backend stops all the same.
+    state.lapps.terminate_lapp("probe").await.unwrap();
+    assert!(!state.lapps.is_running("probe"));
+    assert_eq!(request(&state, "probe", "ok").await.unwrap(), "ok");
+}
+
+#[tokio::test]
+async fn call_without_a_deadline_runs_for_as_long_as_it_takes() {
+    let fixture = Fixture::new("no-deadline").lapp_with_back("probe", MANIFEST, Some("probe"), None);
+    let state = fixture.state();
+
+    // Longer than the deadline every call used to have.
+    let started = Instant::now();
+    assert_eq!(request(&state, "probe", "sleep?ms=10500").await.unwrap(), "slept");
+    assert!(started.elapsed() >= Duration::from_millis(10_500));
+    assert!(state.lapps.is_running("probe"));
+}
+
+#[tokio::test]
+async fn deadline_is_of_the_lapp_that_has_one() {
+    let fixture = Fixture::new("deadline-lapp")
+        .lapp_with_back("timed", MANIFEST, Some("probe"), Some(DEADLINE_USER))
+        .lapp_with_back("free", MANIFEST, Some("probe"), None);
+    let state = fixture.state();
+    for lapp in ["timed", "free"] {
+        assert!(request(&state, lapp, "ok").await.is_ok());
+    }
+
+    let started = Instant::now();
+    let (timed, free) = tokio::join!(
+        request(&state, "timed", "sleep?ms=60000"),
+        request(&state, "free", "sleep?ms=900")
+    );
+    assert!(
+        is_error(
+            &timed,
+            |err| matches!(err, LappError::Timeout { name, timeout_ms: 500 } if name.as_str() == "timed")
+        ),
+        "{timed:?}"
+    );
+    assert_eq!(free.unwrap(), "slept");
+    assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
+    assert!(!state.lapps.is_running("timed") && state.lapps.is_running("free"));
+}
+
+#[tokio::test]
+async fn deadline_of_a_lapp_is_a_decision_of_the_user() {
+    let fixture = Fixture::new("deadline-update").lapp_with_back("probe", MANIFEST, Some("probe"), None);
+    let state = fixture.state();
+    let config = fixture.settings().user_config_path("probe");
+    assert_eq!(request(&state, "probe", "ok").await.unwrap(), "ok");
+
+    let set = UpdateQuery::new("probe").call_timeout_ms(300);
+    assert_eq!(state.lapps.update_lapp(set.clone()).await.unwrap().1, set);
+    assert!(!state.lapps.is_running("probe"));
+    assert!(fs::read_to_string(&config).unwrap().contains("call_timeout_ms = 300"));
+
+    let result = request(&state, "probe", "loop").await;
+    assert!(
+        is_error(&result, |err| matches!(err, LappError::Timeout { timeout_ms: 300, .. })),
+        "{result:?}"
+    );
+
+    // Read from the file by the next run, and unset by zero.
+    drop(state);
+    let state = fixture.state();
+    let result = request(&state, "probe", "sleep?ms=60000").await;
+    assert!(
+        is_error(&result, |err| matches!(err, LappError::Timeout { .. })),
+        "{result:?}"
+    );
+
+    let unset = UpdateQuery::new("probe").call_timeout_ms(0);
+    assert!(state.lapps.update_lapp(unset).await.unwrap().1.is_applied());
+    assert!(!fs::read_to_string(&config).unwrap().contains("call_timeout_ms"));
+    assert_eq!(request(&state, "probe", "sleep?ms=600").await.unwrap(), "slept");
+}
+
+#[tokio::test]
+async fn request_that_waits_too_long_in_the_queue_is_refused_and_not_run() {
+    let fixture = Fixture::new("queue-timeout")
+        .lapp_with_back("probe", MANIFEST, Some("probe"), None)
+        .with(|settings| settings.queue_timeout_ms = 300);
+    let state = fixture.state();
+    assert_eq!(request(&state, "probe", "count").await.unwrap(), "1");
+
+    let (sleeping, waiting) = tokio::join!(request(&state, "probe", "sleep?ms=1000"), async {
+        pause(50).await;
+        let started = Instant::now();
+        (request(&state, "probe", "count").await, started.elapsed())
+    });
+    // The call in progress is not a request in the queue: it goes on to its end.
+    assert_eq!(sleeping.unwrap(), "slept");
+    assert!(is_busy(&waiting.0), "{:?}", waiting.0);
+    assert!(waiting.1 < Duration::from_millis(600), "{:?}", waiting.1);
+
+    assert_eq!(request(&state, "probe", "count").await.unwrap(), "2");
+}
+
+#[tokio::test]
+async fn requests_wait_for_the_backend_to_start() {
+    let fixture = Fixture::new("queue-start")
+        .lapp_with_back("probe", MANIFEST, Some("probe"), None)
+        .with(|settings| settings.queue_timeout_ms = 200);
+    let state = fixture.state();
+
+    // The first request compiles the backend, for longer than a request may wait in the queue.
+    let started = Instant::now();
+    let (first, second, third) = tokio::join!(
+        request(&state, "probe", "count"),
+        request(&state, "probe", "count"),
+        request(&state, "probe", "count")
+    );
+    assert!(
+        started.elapsed() > Duration::from_millis(200),
+        "{:?}",
+        started.elapsed()
+    );
+    assert_eq!(
+        (first.unwrap(), second.unwrap(), third.unwrap()),
+        ("1".into(), "2".into(), "3".into())
+    );
+}
+
+#[tokio::test]
+async fn full_queue_refuses_at_once() {
+    use laplace_app_lib::lapps::actor::QUEUE_CAPACITY;
+
+    let fixture = Fixture::new("queue-full").lapp_with_back("probe", MANIFEST, Some("probe"), None);
+    let state = fixture.state();
+    assert_eq!(request(&state, "probe", "ok").await.unwrap(), "ok");
+
+    let (sleeping, (queued, refused)) = tokio::join!(request(&state, "probe", "sleep?ms=500"), async {
+        pause(50).await;
+        let queued = futures::future::join_all((0..QUEUE_CAPACITY).map(|_| request(&state, "probe", "count")));
+        tokio::join!(queued, async {
+            pause(50).await;
+            let started = Instant::now();
+            (request(&state, "probe", "count").await, started.elapsed())
+        })
+    });
+    assert_eq!(sleeping.unwrap(), "slept");
+    assert!(is_busy(&refused.0), "{:?}", refused.0);
+    assert!(refused.1 < Duration::from_millis(100), "{:?}", refused.1);
+
+    // The queue is handled in its order.
+    let counts: Vec<_> = queued.into_iter().map(Result::unwrap).collect();
+    let expected: Vec<_> = (1..=QUEUE_CAPACITY).map(|count| count.to_string()).collect();
+    assert_eq!(counts, expected);
+}
+
+#[tokio::test]
+async fn failed_call_leaves_the_actor_with_its_compiled_backend() {
+    let fixture = Fixture::new("actor-survives").lapp_with_back("probe", MANIFEST, Some("probe"), None);
+    let state = fixture.state();
+    assert_eq!(request(&state, "probe", "count").await.unwrap(), "1");
+
+    // Without the component file only the actor that has compiled it can start the backend.
+    fs::remove_file(fixture.settings().back_root.join("probe/back.wasm")).unwrap();
+    for path in ["panic", "alloc"] {
+        let result = request(&state, "probe", path).await;
+        assert!(
+            is_error(&result, |err| matches!(err, LappError::Handle { .. })),
+            "{result:?}"
+        );
+        assert!(!state.lapps.is_running("probe"));
+        assert_eq!(request(&state, "probe", "count").await.unwrap(), "1");
+    }
 }
 
 const VERSIONED_MANIFEST: &str = r#"
@@ -430,8 +822,8 @@ fn user_version(fixture: &Fixture, state: &State, name: &str) -> String {
         .version
 }
 
-#[test]
-fn init_gets_the_previous_version_once() {
+#[tokio::test]
+async fn init_gets_the_previous_version_once() {
     let fixture = Fixture::new("init-upgrade").lapp_with_back(
         "probe",
         VERSIONED_MANIFEST,
@@ -440,24 +832,24 @@ fn init_gets_the_previous_version_once() {
     );
     let state = fixture.state();
 
-    assert_eq!(request(&state, "probe", "previous").unwrap(), "0.1.0");
+    assert_eq!(request(&state, "probe", "previous").await.unwrap(), "0.1.0");
     assert_eq!(user_version(&fixture, &state, "probe"), "0.2.0");
 
-    state.lapps.restart_lapp("probe").unwrap();
-    assert_eq!(request(&state, "probe", "previous").unwrap(), "none");
+    state.lapps.restart_lapp("probe").await.unwrap();
+    assert_eq!(request(&state, "probe", "previous").await.unwrap(), "none");
 }
 
-#[test]
-fn init_of_a_new_lapp_gets_no_version() {
+#[tokio::test]
+async fn init_of_a_new_lapp_gets_no_version() {
     let fixture = Fixture::new("init-new").lapp_with_back("probe", VERSIONED_MANIFEST, Some("probe"), None);
     let state = fixture.state();
 
-    assert_eq!(request(&state, "probe", "previous").unwrap(), "none");
+    assert_eq!(request(&state, "probe", "previous").await.unwrap(), "none");
     assert_eq!(user_version(&fixture, &state, "probe"), "0.2.0");
 }
 
-#[test]
-fn failed_init_keeps_the_lapp_stopped_and_the_version() {
+#[tokio::test]
+async fn failed_init_keeps_the_lapp_stopped_and_the_version() {
     let fixture = Fixture::new("init-fail").lapp_with_back(
         "probe",
         VERSIONED_MANIFEST,
@@ -466,10 +858,10 @@ fn failed_init_keeps_the_lapp_stopped_and_the_version() {
     );
     let state = fixture.state();
 
-    let result = request(&state, "probe", "previous");
+    let result = request(&state, "probe", "previous").await;
     assert!(
         matches!(&result, Err(HttpError::Lapp(LappError::Init { name, message }))
-            if name == "probe" && message == "init is told to fail"),
+            if name.as_str() == "probe" && message == "init is told to fail"),
         "{result:?}"
     );
     assert!(!state.lapps.is_running("probe"));
@@ -515,13 +907,13 @@ fn logged_by(target: &str, text: &str) -> Vec<(log::Level, String)> {
         .collect()
 }
 
-#[test]
-fn backend_output_goes_to_the_log_line_by_line() {
+#[tokio::test]
+async fn backend_output_goes_to_the_log_line_by_line() {
     logged();
     let fixture = Fixture::new("output").lapp_with_back("probe", MANIFEST, Some("probe"), None);
     let state = fixture.state();
 
-    assert_eq!(request(&state, "probe", "print").unwrap(), "ok");
+    assert_eq!(request(&state, "probe", "print").await.unwrap(), "ok");
 
     assert_eq!(logged_by("lapp::probe", "probe std"), [
         (log::Level::Info, "probe stdout line".to_owned()),
@@ -530,20 +922,20 @@ fn backend_output_goes_to_the_log_line_by_line() {
     ]);
 }
 
-#[test]
-fn backend_panic_message_goes_to_the_log() {
+#[tokio::test]
+async fn backend_panic_message_goes_to_the_log() {
     logged();
     let fixture = Fixture::new("panic").lapp_with_back("probe", MANIFEST, Some("probe"), None);
     let state = fixture.state();
 
-    assert!(request(&state, "probe", "panic").is_err());
+    assert!(request(&state, "probe", "panic").await.is_err());
 
     let records = logged_by("lapp::probe", "probe is told to panic");
     assert!(matches!(records.as_slice(), [(log::Level::Warn, _), ..]), "{records:?}");
 }
 
-#[test]
-fn backend_of_another_contract_is_not_started() {
+#[tokio::test]
+async fn backend_of_another_contract_is_not_started() {
     let fixture = Fixture::new("contract").lapp("old", MANIFEST, false, None);
 
     // A component with the old handler export only; the host reads the text format too.
@@ -557,10 +949,10 @@ fn backend_of_another_contract_is_not_started() {
     fs::write(fixture.settings().back_root.join("old/back.wasm"), old).unwrap();
     let state = fixture.state();
 
-    let result = get(&state, "old");
+    let result = get(&state, "old").await;
     assert!(
         matches!(&result, Err(HttpError::Lapp(LappError::Start { name, error }))
-            if name == "old" && error.to_string().contains("'laplace:lapp/handler@0.1.0'")),
+            if name.as_str() == "old" && error.to_string().contains("'laplace:lapp/handler@0.1.0'")),
         "{result:?}"
     );
 }
@@ -590,18 +982,28 @@ fn files_fixture(test: &str, back_permissions: &[&str], data_dir: Option<&str>) 
     )
 }
 
-#[test]
-fn backend_without_file_permissions_has_no_files() {
+#[tokio::test]
+async fn backend_without_file_permissions_has_no_files() {
     let fixture = files_fixture("files-none", &[], None);
     let state = fixture.state();
 
-    assert!(request(&state, "probe", "write/note.txt").unwrap().starts_with("error"));
-    assert!(request(&state, "probe", "read/note.txt").unwrap().starts_with("error"));
+    assert!(
+        request(&state, "probe", "write/note.txt")
+            .await
+            .unwrap()
+            .starts_with("error")
+    );
+    assert!(
+        request(&state, "probe", "read/note.txt")
+            .await
+            .unwrap()
+            .starts_with("error")
+    );
     assert!(!fixture.settings().data_root.join("probe").exists());
 }
 
-#[test]
-fn file_read_reads_but_does_not_write() {
+#[tokio::test]
+async fn file_read_reads_but_does_not_write() {
     let fixture = files_fixture("files-read", &["file_read"], None);
     let state = fixture.state();
     let data_dir = fixture.settings().data_root.join("probe");
@@ -609,43 +1011,56 @@ fn file_read_reads_but_does_not_write() {
     fs::create_dir_all(&data_dir).unwrap();
     fs::write(data_dir.join("note.txt"), "prepared").unwrap();
 
-    assert_eq!(request(&state, "probe", "read/note.txt").unwrap(), "prepared");
-    assert!(request(&state, "probe", "write/new.txt").unwrap().starts_with("error"));
-    assert!(request(&state, "probe", "write/note.txt").unwrap().starts_with("error"));
+    assert_eq!(request(&state, "probe", "read/note.txt").await.unwrap(), "prepared");
+    assert!(
+        request(&state, "probe", "write/new.txt")
+            .await
+            .unwrap()
+            .starts_with("error")
+    );
+    assert!(
+        request(&state, "probe", "write/note.txt")
+            .await
+            .unwrap()
+            .starts_with("error")
+    );
     assert!(!data_dir.join("new.txt").exists());
     assert_eq!(fs::read_to_string(data_dir.join("note.txt")).unwrap(), "prepared");
 }
 
-#[test]
-fn file_write_writes_into_the_data_directory() {
+#[tokio::test]
+async fn file_write_writes_into_the_data_directory() {
     let fixture = files_fixture("files-write", &["file_write"], None);
     let state = fixture.state();
 
-    assert_eq!(request(&state, "probe", "write/note.txt").unwrap(), "ok");
-    assert_eq!(request(&state, "probe", "read/note.txt").unwrap(), "written by probe");
+    assert_eq!(request(&state, "probe", "write/note.txt").await.unwrap(), "ok");
+    assert_eq!(
+        request(&state, "probe", "read/note.txt").await.unwrap(),
+        "written by probe"
+    );
     assert_eq!(
         fs::read_to_string(fixture.settings().data_root.join("probe/note.txt")).unwrap(),
         "written by probe"
     );
 }
 
-#[test]
-fn user_data_dir_moves_the_files() {
+#[tokio::test]
+async fn user_data_dir_moves_the_files() {
     let own = env::temp_dir().join(format!("laplace-lapps-{}-own-data", process::id()));
     fs::remove_dir_all(&own).ok();
 
     let fixture = files_fixture("files-own", &["file_write"], Some(own.to_str().unwrap()));
     let state = fixture.state();
 
-    assert_eq!(request(&state, "probe", "write/note.txt").unwrap(), "ok");
+    assert_eq!(request(&state, "probe", "write/note.txt").await.unwrap(), "ok");
     assert_eq!(fs::read_to_string(own.join("note.txt")).unwrap(), "written by probe");
     assert!(!fixture.settings().data_root.join("probe").exists());
 
     fs::remove_dir_all(&own).ok();
 }
 
-#[test]
-fn backend_does_not_leave_its_data_directory() {
+#[tokio::test]
+async fn backend_does_not_leave_its_data_directory() {
     let fixture = files_fixture("files-outside", &["file_read", "file_write"], None);
     let state = fixture.state();
     let data_root = &fixture.settings().data_root;
@@ -655,11 +1070,13 @@ fn backend_does_not_leave_its_data_directory() {
 
     assert!(
         request(&state, "probe", "read/../outside.txt")
+            .await
             .unwrap()
             .starts_with("error")
     );
     assert!(
         request(&state, "probe", "write/../escaped.txt")
+            .await
             .unwrap()
             .starts_with("error")
     );
@@ -667,8 +1084,8 @@ fn backend_does_not_leave_its_data_directory() {
 }
 
 #[cfg(unix)]
-#[test]
-fn symlink_out_of_the_data_directory_is_not_followed() {
+#[tokio::test]
+async fn symlink_out_of_the_data_directory_is_not_followed() {
     use std::os;
 
     let fixture = files_fixture("files-symlink", &["file_read"], None);
@@ -679,7 +1096,7 @@ fn symlink_out_of_the_data_directory_is_not_followed() {
     fs::write(data_root.join("outside.txt"), "outside").unwrap();
     os::unix::fs::symlink(data_root.join("outside.txt"), data_root.join("probe/link.txt")).unwrap();
 
-    let read = request(&state, "probe", "read/link.txt").unwrap();
+    let read = request(&state, "probe", "read/link.txt").await.unwrap();
     assert!(read.starts_with("error"), "{read}");
 }
 
@@ -697,42 +1114,46 @@ path = "todos.db"
 
 const TODO_ALLOWED: &str = "[allowed.permissions]\nfront = [\"invoke_back\"]\nback = [\"database\"]\n";
 
-fn todo_call(state: &State, method: &str, path: &str, body: &str) -> (u16, String) {
+async fn todo_call(state: &State, method: &str, path: &str, body: &str) -> (u16, String) {
     let request = Request::builder()
         .method(method)
         .uri(format!("/api/{path}"))
         .body(body.as_bytes().to_vec())
         .build()
         .unwrap();
-    let response = process_http(state, "todo", request).unwrap();
+    let response = process_http(state, "todo", request).await.unwrap();
     (response.status.as_u16(), String::from_utf8(response.body).unwrap())
 }
 
-#[test]
-fn todo_without_the_database_permission_tells_why() {
+#[tokio::test]
+async fn todo_without_the_database_permission_tells_why() {
     let fixture = Fixture::new("todo-denied").lapp_with_back("todo", TODO_MANIFEST, Some("todo"), None);
     let state = fixture.state();
 
-    let (status, body) = todo_call(&state, "GET", "list", "");
+    let (status, body) = todo_call(&state, "GET", "list", "").await;
     assert_eq!(status, 500);
     assert_eq!(body, r#"{"Error":"permission denied: database"}"#);
     assert!(state.lapps.is_running("todo"));
     assert!(!fixture.settings().data_root.join("todo").exists());
 }
 
-#[test]
-fn todo_tasks_survive_a_restart() {
+#[tokio::test]
+async fn todo_tasks_survive_a_restart() {
     let fixture = Fixture::new("todo-tasks").lapp_with_back("todo", TODO_MANIFEST, Some("todo"), Some(TODO_ALLOWED));
     let state = fixture.state();
 
-    assert_eq!(todo_call(&state, "GET", "list", ""), (200, r#"{"List":[]}"#.into()));
+    assert_eq!(
+        todo_call(&state, "GET", "list", "").await,
+        (200, r#"{"List":[]}"#.into())
+    );
     assert_eq!(
         todo_call(
             &state,
             "POST",
             "add",
             r#"{"description":"Buy 'milk'; DROP TABLE tasks"}"#
-        ),
+        )
+        .await,
         (
             200,
             r#"{"List":[{"id":1,"description":"Buy 'milk'; DROP TABLE tasks","completed":false}]}"#.into()
@@ -740,42 +1161,51 @@ fn todo_tasks_survive_a_restart() {
     );
     assert!(fixture.settings().data_root.join("todo/todos.db").exists());
 
-    state.lapps.restart_lapp("todo").unwrap();
+    state.lapps.restart_lapp("todo").await.unwrap();
     assert_eq!(
         todo_call(
             &state,
             "POST",
             "update",
             r#"{"id":1,"description":"Buy milk","completed":true}"#
-        ),
+        )
+        .await,
         (
             200,
             r#"{"List":[{"id":1,"description":"Buy milk","completed":true}]}"#.into()
         )
     );
-    assert_eq!(todo_call(&state, "POST", "add", r#"{"description":"Bake"}"#).0, 200);
     assert_eq!(
-        todo_call(&state, "POST", "clear_completed", ""),
+        todo_call(&state, "POST", "add", r#"{"description":"Bake"}"#).await.0,
+        200
+    );
+    assert_eq!(
+        todo_call(&state, "POST", "clear_completed", "").await,
         (
             200,
             r#"{"List":[{"id":2,"description":"Bake","completed":false}]}"#.into()
         )
     );
-    assert_eq!(todo_call(&state, "POST", "delete", "2"), (200, r#"{"List":[]}"#.into()));
     assert_eq!(
-        todo_call(&state, "POST", "update", r#"{"id":7,"description":"x"}"#).0,
+        todo_call(&state, "POST", "delete", "2").await,
+        (200, r#"{"List":[]}"#.into())
+    );
+    assert_eq!(
+        todo_call(&state, "POST", "update", r#"{"id":7,"description":"x"}"#)
+            .await
+            .0,
         500
     );
 }
 
-#[test]
-fn database_path_outside_the_data_directory_is_refused() {
+#[tokio::test]
+async fn database_path_outside_the_data_directory_is_refused() {
     let manifest = TODO_MANIFEST.replace(r#"path = "todos.db""#, r#"path = "../todos.db""#);
     let fixture = Fixture::new("todo-path").lapp_with_back("todo", &manifest, Some("todo"), Some(TODO_ALLOWED));
     let state = fixture.state();
 
     let request = Request::get("/api/list").build().unwrap();
-    let result = process_http(&state, "todo", request);
+    let result = process_http(&state, "todo", request).await;
     assert!(
         matches!(&result, Err(HttpError::Lapp(LappError::Start { error, .. }))
             if error.to_string().contains("'../todos.db'")),
@@ -850,40 +1280,43 @@ fn http_fixture(test: &str, required_hosts: &str, allowed_hosts: &str, permitted
     Fixture::new(test).lapp_with_back("probe", &manifest, Some("probe"), Some(&user_config))
 }
 
-fn fetch(state: &State, query: &str) -> String {
-    request(state, "probe", &format!("fetch?{query}")).unwrap()
+async fn fetch(state: &State, query: &str) -> String {
+    request(state, "probe", &format!("fetch?{query}")).await.unwrap()
 }
 
-#[test]
-fn outgoing_http_needs_the_permission() {
+#[tokio::test]
+async fn outgoing_http_needs_the_permission() {
     let port = http_server(true);
     let host = format!("[\"127.0.0.1:{port}\"]");
     let fixture = http_fixture("http-denied", &host, &host, false);
     let state = fixture.state();
 
-    let answer = fetch(&state, &format!("url=http://127.0.0.1:{port}/"));
+    let answer = fetch(&state, &format!("url=http://127.0.0.1:{port}/")).await;
     assert!(answer.starts_with("denied"), "{answer}");
 }
 
-#[test]
-fn outgoing_http_reaches_a_listed_host() {
+#[tokio::test]
+async fn outgoing_http_reaches_a_listed_host() {
     let port = http_server(true);
     let host = format!("[\"127.0.0.1:{port}\"]");
     let fixture = http_fixture("http-listed", &host, &host, true);
     let state = fixture.state();
 
-    assert_eq!(fetch(&state, &format!("url=http://127.0.0.1:{port}/hi")), "200 hello");
+    assert_eq!(
+        fetch(&state, &format!("url=http://127.0.0.1:{port}/hi")).await,
+        "200 hello"
+    );
 
     let other = http_server(true);
-    let answer = fetch(&state, &format!("url=http://127.0.0.1:{other}/"));
+    let answer = fetch(&state, &format!("url=http://127.0.0.1:{other}/")).await;
     assert!(answer.starts_with("denied"), "{answer}");
 
-    let answer = fetch(&state, &format!("url=http://127.0.0.1:{port}/&method=POST"));
+    let answer = fetch(&state, &format!("url=http://127.0.0.1:{port}/&method=POST")).await;
     assert!(answer.starts_with("denied"), "{answer}");
 }
 
-#[test]
-fn outgoing_http_to_all_hosts_is_not_local() {
+#[tokio::test]
+async fn outgoing_http_to_all_hosts_is_not_local() {
     let port = http_server(true);
     let fixture = http_fixture("http-all", "\"all\"", "\"all\"", true);
     let state = fixture.state();
@@ -893,30 +1326,30 @@ fn outgoing_http_to_all_hosts_is_not_local() {
         format!("https://127.0.0.1:{port}/"),
         format!("https://localhost:{port}/"),
     ] {
-        let answer = fetch(&state, &format!("url={url}"));
+        let answer = fetch(&state, &format!("url={url}")).await;
         assert!(answer.starts_with("denied"), "{url}: {answer}");
     }
 }
 
-#[test]
-fn outgoing_http_times_out_and_the_back_goes_on() {
+#[tokio::test]
+async fn outgoing_http_times_out_and_the_back_goes_on() {
     let port = http_server(false);
     let host = format!("[\"127.0.0.1:{port}\"]");
     let fixture = http_fixture("http-timeout", &host, &host, true);
     let state = fixture.state();
 
-    assert_eq!(request(&state, "probe", "ok").unwrap(), "ok");
+    assert_eq!(request(&state, "probe", "ok").await.unwrap(), "ok");
 
     let started = Instant::now();
-    let answer = fetch(&state, &format!("url=http://127.0.0.1:{port}/"));
+    let answer = fetch(&state, &format!("url=http://127.0.0.1:{port}/")).await;
     assert!(answer.starts_with("error"), "{answer}");
     assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
 
-    assert_eq!(request(&state, "probe", "ok").unwrap(), "ok");
+    assert_eq!(request(&state, "probe", "ok").await.unwrap(), "ok");
 }
 
-#[test]
-fn outgoing_http_methods_are_of_the_host_entry() {
+#[tokio::test]
+async fn outgoing_http_methods_are_of_the_host_entry() {
     let port = http_server(true);
     let required = format!("[{{ host = \"127.0.0.1:{port}\", methods = [\"post\"] }}]");
     let allowed = format!("[\"127.0.0.1:{port}\"]");
@@ -924,13 +1357,13 @@ fn outgoing_http_methods_are_of_the_host_entry() {
     let state = fixture.state();
 
     let url = format!("url=http://127.0.0.1:{port}/");
-    assert_eq!(fetch(&state, &format!("{url}&method=POST")), "200 hello");
-    let answer = fetch(&state, &url);
+    assert_eq!(fetch(&state, &format!("{url}&method=POST")).await, "200 hello");
+    let answer = fetch(&state, &url).await;
     assert!(answer.starts_with("denied"), "{answer}");
 }
 
-#[test]
-fn outgoing_http_methods_narrowed_by_the_user() {
+#[tokio::test]
+async fn outgoing_http_methods_narrowed_by_the_user() {
     let port = http_server(true);
     let required = format!("[{{ host = \"127.0.0.1:{port}\", methods = [\"get\", \"post\"] }}]");
     let allowed = format!("[{{ host = \"127.0.0.1:{port}\", methods = [\"get\"] }}]");
@@ -938,13 +1371,13 @@ fn outgoing_http_methods_narrowed_by_the_user() {
     let state = fixture.state();
 
     let url = format!("url=http://127.0.0.1:{port}/");
-    assert_eq!(fetch(&state, &url), "200 hello");
-    let answer = fetch(&state, &format!("{url}&method=POST"));
+    assert_eq!(fetch(&state, &url).await, "200 hello");
+    let answer = fetch(&state, &format!("{url}&method=POST")).await;
     assert!(answer.starts_with("denied"), "{answer}");
 }
 
-#[test]
-fn outgoing_http_to_a_network() {
+#[tokio::test]
+async fn outgoing_http_to_a_network() {
     let port = http_server(true);
     let url = format!("url=http://127.0.0.1:{port}/");
 
@@ -952,18 +1385,18 @@ fn outgoing_http_to_a_network() {
     let fixture = http_fixture("http-net-loopback", &loopback, "\"all\"", true);
     let state = fixture.state();
 
-    assert_eq!(fetch(&state, &url), "200 hello");
+    assert_eq!(fetch(&state, &url).await, "200 hello");
 
     let lan = "[{ network = \"lan\" }]";
     let fixture = http_fixture("http-net-lan", lan, "\"all\"", true);
     let state = fixture.state();
 
-    let answer = fetch(&state, &url);
+    let answer = fetch(&state, &url).await;
     assert!(answer.starts_with("denied"), "{answer}");
 }
 
-#[test]
-fn outgoing_http_user_network_stays_inside_the_manifest_one() {
+#[tokio::test]
+async fn outgoing_http_user_network_stays_inside_the_manifest_one() {
     let port = http_server(true);
     let url = format!("url=http://127.0.0.1:{port}/");
     let user = "[{ network = \"127.0.0.0/8\" }]";
@@ -971,13 +1404,13 @@ fn outgoing_http_user_network_stays_inside_the_manifest_one() {
     let fixture = http_fixture("http-net-outside", "[{ network = \"lan\" }]", user, true);
     let state = fixture.state();
 
-    let answer = fetch(&state, &url);
+    let answer = fetch(&state, &url).await;
     assert!(answer.starts_with("denied"), "{answer}");
 
     let fixture = http_fixture("http-net-inside", "[{ network = \"loopback\" }]", user, true);
     let state = fixture.state();
 
-    assert_eq!(fetch(&state, &url), "200 hello");
+    assert_eq!(fetch(&state, &url).await, "200 hello");
 }
 
 /// A subscriber that keeps the messages it gets, as text.
@@ -991,37 +1424,37 @@ fn receiver() -> (Arc<Mutex<Vec<String>>>, laplace_app_lib::front::Subscriber) {
     (received, subscriber)
 }
 
-#[test]
-fn backend_pushes_to_the_subscribed_window() {
+#[tokio::test]
+async fn backend_pushes_to_the_subscribed_window() {
     let fixture = Fixture::new("push").lapp_with_back("probe", MANIFEST, Some("probe"), None);
     let state = fixture.state();
 
-    assert_eq!(request(&state, "probe", "push").unwrap(), "error: no client");
+    assert_eq!(request(&state, "probe", "push").await.unwrap(), "error: no client");
 
     let (received, subscriber) = receiver();
     state.lapps.subscribe("probe", subscriber).unwrap();
-    assert_eq!(request(&state, "probe", "push").unwrap(), "ok");
+    assert_eq!(request(&state, "probe", "push").await.unwrap(), "ok");
     assert_eq!(*received.lock().unwrap(), ["pushed"]);
 
     // A new instance pushes to the same window.
-    state.lapps.restart_lapp("probe").unwrap();
-    assert_eq!(request(&state, "probe", "push").unwrap(), "ok");
+    state.lapps.restart_lapp("probe").await.unwrap();
+    assert_eq!(request(&state, "probe", "push").await.unwrap(), "ok");
     assert_eq!(received.lock().unwrap().len(), 2);
 }
 
-#[test]
-fn window_message_reaches_the_backend_and_its_answer_the_window() {
+#[tokio::test]
+async fn window_message_reaches_the_backend_and_its_answer_the_window() {
     let fixture = Fixture::new("push-message").lapp_with_back("probe", MANIFEST, Some("probe"), None);
     let state = fixture.state();
 
     let (received, subscriber) = receiver();
     state.lapps.subscribe("probe", subscriber).unwrap();
-    state.lapps.send_to_back("probe", b"hi").unwrap();
+    state.lapps.send_to_back("probe", b"hi".to_vec()).await.unwrap();
     assert_eq!(*received.lock().unwrap(), ["echo: hi"]);
 }
 
-#[test]
-fn gone_window_is_unsubscribed() {
+#[tokio::test]
+async fn gone_window_is_unsubscribed() {
     let fixture = Fixture::new("push-gone").lapp_with_back("probe", MANIFEST, Some("probe"), None);
     let state = fixture.state();
 
@@ -1029,13 +1462,13 @@ fn gone_window_is_unsubscribed() {
         .lapps
         .subscribe("probe", Box::new(|_| Err("closed".into())))
         .unwrap();
-    let answer = request(&state, "probe", "push").unwrap();
+    let answer = request(&state, "probe", "push").await.unwrap();
     assert!(answer.contains("the client is gone: closed"), "{answer}");
-    assert_eq!(request(&state, "probe", "push").unwrap(), "error: no client");
+    assert_eq!(request(&state, "probe", "push").await.unwrap(), "error: no client");
 }
 
-#[test]
-fn channel_needs_invoke_back() {
+#[tokio::test]
+async fn channel_needs_invoke_back() {
     let manifest = "[application]\ntitle = \"Test\"\n";
     let fixture = Fixture::new("push-denied").lapp_with_back("probe", manifest, Some("probe"), None);
     let state = fixture.state();
@@ -1046,51 +1479,60 @@ fn channel_needs_invoke_back() {
         Err(LappError::PermissionDenied { .. })
     ));
     assert!(matches!(
-        state.lapps.send_to_back("probe", b"hi"),
+        state.lapps.send_to_back("probe", b"hi".to_vec()).await,
         Err(LappError::PermissionDenied { .. })
     ));
 }
 
-#[test]
-fn stop_lapp_stops_the_backend_and_keeps_the_decisions() {
+#[tokio::test]
+async fn stop_lapp_stops_the_backend_and_keeps_the_decisions() {
     let fixture = Fixture::new("stop")
         .lapp("echo", MANIFEST, true, None)
         .lapp("front-only", MANIFEST, false, None);
     let state = fixture.state();
 
-    assert!(get(&state, "echo").is_ok());
-    let before = state.lapps().lapp("echo").unwrap().user_settings_read().clone();
+    assert!(get(&state, "echo").await.is_ok());
+    let before = state
+        .lapps
+        .get_entry("echo")
+        .unwrap()
+        .lapp()
+        .user_settings_read()
+        .clone();
 
-    let info = state.lapps().stop_lapp("echo").unwrap().info("echo");
+    let info = state.lapps.stop_lapp("echo").await.unwrap().info();
     assert!(!info.is_running && info.has_backend);
     assert!(!state.lapps.is_running("echo"));
     assert_eq!(
-        format!("{:?}", state.lapps().lapp("echo").unwrap().user_settings_read()),
+        format!(
+            "{:?}",
+            state.lapps.get_entry("echo").unwrap().lapp().user_settings_read()
+        ),
         format!("{before:?}")
     );
     assert!(!fixture.settings().user_config_path("echo").exists());
 
     // The next request starts it anew.
-    assert!(get(&state, "echo").is_ok());
+    assert!(get(&state, "echo").await.is_ok());
 
-    let front_only = state.lapps().stop_lapp("front-only").unwrap().info("front-only");
+    let front_only = state.lapps.stop_lapp("front-only").await.unwrap().info();
     assert!(!front_only.has_backend && !front_only.is_running);
     assert!(matches!(
-        state.lapps().stop_lapp("missing"),
+        state.lapps.stop_lapp("missing").await,
         Err(LappError::NotFound(_))
     ));
 }
 
-#[test]
-fn back_hosts_change_stops_the_backend() {
+#[tokio::test]
+async fn back_hosts_change_stops_the_backend() {
     let manifest = "[application]\ntitle = \"Test\"\n\n[required.permissions]\nfront = [\"invoke_back\"]\nback = \
                     [\"http\"]\n\n[required.network.http.back]\nhosts = [\"api.org\"]\n";
     let fixture = Fixture::new("hosts-update").lapp("echo", manifest, true, None);
     let state = fixture.state();
-    assert!(get(&state, "echo").is_ok());
+    assert!(get(&state, "echo").await.is_ok());
 
     let query = UpdateQuery::new("echo").allow_http_host(LappSide::Back, Some("api.org".into()));
-    assert!(state.lapps().update_lapp(query).unwrap().1.is_applied());
+    assert!(state.lapps.update_lapp(query).await.unwrap().1.is_applied());
     assert!(!state.lapps.is_running("echo"));
 
     let config = fs::read_to_string(fixture.settings().user_config_path("echo")).unwrap();
@@ -1132,7 +1574,7 @@ lapp_name = "caller"
 incoming = [{ request = "/api/*" }]
 "#;
 
-fn lapp_request(
+async fn lapp_request(
     state: &State,
     path: &str,
     forged: Option<&str>,
@@ -1144,7 +1586,7 @@ fn lapp_request(
             value: forged.as_bytes().to_vec(),
         });
     }
-    laplace_app_lib::api::http::process_lapp_request(state, "caller", "echo", request)
+    laplace_app_lib::api::http::process_lapp_request(state, "caller", "echo", request).await
 }
 
 fn caller_headers(response: &laplace_common_api::http::Response) -> Vec<String> {
@@ -1156,34 +1598,34 @@ fn caller_headers(response: &laplace_common_api::http::Response) -> Vec<String> 
         .collect()
 }
 
-#[test]
-fn lapp_request_reaches_the_called_back_with_the_caller() {
+#[tokio::test]
+async fn lapp_request_reaches_the_called_back_with_the_caller() {
     let fixture = Fixture::new("lapp-request")
         .lapp("caller", CALLER_MANIFEST, false, Some(CALLER_USER))
         .lapp("echo", MANIFEST, true, Some(CALLED_USER));
     let state = fixture.state();
 
-    let response = lapp_request(&state, "/api/hello", None).unwrap();
+    let response = lapp_request(&state, "/api/hello", None).await.unwrap();
     assert_eq!(String::from_utf8(response.body.clone()).unwrap(), "Echo :////api/hello");
     assert_eq!(caller_headers(&response), ["caller"]);
 
     // A header the caller sets itself does not pass.
-    let response = lapp_request(&state, "/api/hello", Some("echo")).unwrap();
+    let response = lapp_request(&state, "/api/hello", Some("echo")).await.unwrap();
     assert_eq!(caller_headers(&response), ["caller"]);
 }
 
-#[test]
-fn lapp_request_needs_every_agreement() {
-    let denied = |caller_manifest: &str, caller_user: &str, called_user: &str, path: &str| {
+#[tokio::test]
+async fn lapp_request_needs_every_agreement() {
+    async fn denied(caller_manifest: &str, caller_user: &str, called_user: &str, path: &str) -> bool {
         let fixture = Fixture::new("lapp-request-denied")
             .lapp("caller", caller_manifest, false, Some(caller_user))
             .lapp("echo", MANIFEST, true, Some(called_user));
         let state = fixture.state();
         matches!(
-            lapp_request(&state, path, None),
+            lapp_request(&state, path, None).await,
             Err(HttpError::Lapp(LappError::LappRequestDenied { .. }))
         )
-    };
+    }
 
     let no_manifest_rule =
         "[application]\ntitle = \"Caller\"\n\n[required.permissions]\nfront = [\"lapps_outgoing\"]\n";
@@ -1191,23 +1633,23 @@ fn lapp_request_needs_every_agreement() {
     let no_called_rule = "[allowed.permissions]\nfront = [\"invoke_back\"]\nback = [\"lapps_incoming\"]\n";
     let no_incoming = CALLED_USER.replace("\"lapps_incoming\"", "");
 
-    assert!(!denied(CALLER_MANIFEST, CALLER_USER, CALLED_USER, "/api/hello"));
-    assert!(denied(no_manifest_rule, CALLER_USER, CALLED_USER, "/api/hello"));
-    assert!(denied(CALLER_MANIFEST, no_caller_rule, CALLED_USER, "/api/hello"));
-    assert!(denied(CALLER_MANIFEST, CALLER_USER, no_called_rule, "/api/hello"));
-    assert!(denied(CALLER_MANIFEST, CALLER_USER, &no_incoming, "/api/hello"));
-    assert!(denied(CALLER_MANIFEST, CALLER_USER, CALLED_USER, "/other/hello"));
+    assert!(!denied(CALLER_MANIFEST, CALLER_USER, CALLED_USER, "/api/hello").await);
+    assert!(denied(no_manifest_rule, CALLER_USER, CALLED_USER, "/api/hello").await);
+    assert!(denied(CALLER_MANIFEST, no_caller_rule, CALLED_USER, "/api/hello").await);
+    assert!(denied(CALLER_MANIFEST, CALLER_USER, no_called_rule, "/api/hello").await);
+    assert!(denied(CALLER_MANIFEST, CALLER_USER, &no_incoming, "/api/hello").await);
+    assert!(denied(CALLER_MANIFEST, CALLER_USER, CALLED_USER, "/other/hello").await);
 }
 
-#[test]
-fn lapp_request_needs_an_enabled_called_back() {
+#[tokio::test]
+async fn lapp_request_needs_an_enabled_called_back() {
     let disabled = format!("[application]\nenabled = false\n{CALLED_USER}");
     let fixture = Fixture::new("lapp-request-disabled")
         .lapp("caller", CALLER_MANIFEST, false, Some(CALLER_USER))
         .lapp("echo", MANIFEST, true, Some(&disabled));
     let state = fixture.state();
     assert!(matches!(
-        lapp_request(&state, "/api/hello", None),
+        lapp_request(&state, "/api/hello", None).await,
         Err(HttpError::Lapp(LappError::NotEnabled(_)))
     ));
 
@@ -1216,13 +1658,13 @@ fn lapp_request_needs_an_enabled_called_back() {
         .lapp("echo", MANIFEST, false, Some(CALLED_USER));
     let state = fixture.state();
     assert!(matches!(
-        lapp_request(&state, "/api/hello", None),
+        lapp_request(&state, "/api/hello", None).await,
         Err(HttpError::Lapp(LappError::NoBackend(_)))
     ));
 }
 
-#[test]
-fn lapp_request_goes_to_the_target_the_user_has_bound() {
+#[tokio::test]
+async fn lapp_request_goes_to_the_target_the_user_has_bound() {
     let bound_user = CALLER_USER.replace("lapp_name = \"echo\"", "lapp_name = \"echo\"\ntarget = \"echo2\"");
     let request = || Request::get("/api/hello").build().unwrap();
 
@@ -1232,7 +1674,9 @@ fn lapp_request_goes_to_the_target_the_user_has_bound() {
         .lapp("echo", MANIFEST, true, None)
         .lapp("echo2", MANIFEST, true, Some(CALLED_USER));
     let state = fixture.state();
-    let response = laplace_app_lib::api::http::process_lapp_request(&state, "caller", "echo", request()).unwrap();
+    let response = laplace_app_lib::api::http::process_lapp_request(&state, "caller", "echo", request())
+        .await
+        .unwrap();
     assert_eq!(caller_headers(&response), ["caller"]);
     assert!(state.lapps.is_running("echo2"));
     assert!(!state.lapps.is_running("echo"));
@@ -1243,9 +1687,9 @@ fn lapp_request_goes_to_the_target_the_user_has_bound() {
         .lapp("echo", MANIFEST, true, Some(CALLED_USER))
         .lapp("echo2", MANIFEST, true, None);
     let state = fixture.state();
-    match laplace_app_lib::api::http::process_lapp_request(&state, "caller", "echo", request()) {
+    match laplace_app_lib::api::http::process_lapp_request(&state, "caller", "echo", request()).await {
         Err(HttpError::Lapp(LappError::LappRequestDenied { target, reason, .. })) => {
-            assert_eq!(target, "echo2");
+            assert_eq!(target.as_str(), "echo2");
             assert!(reason.contains("bound to 'echo'"), "{reason}");
         },
         other => panic!("not denied: {other:?}"),
@@ -1254,6 +1698,7 @@ fn lapp_request_goes_to_the_target_the_user_has_bound() {
 
 mod install {
     use laplace_app_lib::lapps::install::{InstallAction, recover};
+    use laplace_domain::lapp::name::LappName;
     use laplace_lar::Lar;
     use laplace_settings::lapp::install::RemovedData;
 
@@ -1269,11 +1714,23 @@ mod install {
         page: &str,
         key: Option<&ed25519_dalek::SigningKey>,
     ) -> PathBuf {
+        lar_with_back(fixture, file, manifest, page, key, "echo")
+    }
+
+    /// As [`lar`], with the built backend of the example `back`.
+    fn lar_with_back(
+        fixture: &Fixture,
+        file: &str,
+        manifest: &str,
+        page: &str,
+        key: Option<&ed25519_dalek::SigningKey>,
+        back: &str,
+    ) -> PathBuf {
         let source = fixture.root.join(format!("source-{file}"));
         fs::create_dir_all(source.join("back")).unwrap();
         fs::create_dir_all(source.join("front")).unwrap();
         fs::write(source.join("back/manifest.toml"), manifest).unwrap();
-        let built = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../lapps/back/echo/back.wasm");
+        let built = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("../../lapps/back/{back}/back.wasm"));
         fs::copy(built, source.join("back/back.wasm")).unwrap();
         fs::write(source.join("front/index.html"), page).unwrap();
 
@@ -1286,7 +1743,7 @@ mod install {
         path
     }
 
-    fn install(fixture: &Fixture, state: &State, path: &PathBuf, action: InstallAction) -> Result<(), LappError> {
+    async fn install(fixture: &Fixture, state: &State, path: &PathBuf, action: InstallAction) -> Result<(), LappError> {
         let file_name = path.file_name().unwrap().to_str().unwrap();
         let content = fs::read(path).unwrap();
         let inspection = state.lapps.inspect_lar(&content, file_name)?;
@@ -1300,11 +1757,12 @@ mod install {
                 false,
                 &fixture.front_root(),
             )
+            .await
             .map(drop)
     }
 
-    #[test]
-    fn new_lapp_is_installed_and_answers_without_a_restart() {
+    #[tokio::test]
+    async fn new_lapp_is_installed_and_answers_without_a_restart() {
         let fixture = Fixture::new("install-new");
         fs::create_dir_all(&fixture.settings().back_root).unwrap();
         let state = fixture.state();
@@ -1314,20 +1772,23 @@ mod install {
             .lapps
             .inspect_lar(&fs::read(&path).unwrap(), "echo-0.1.0.lar")
             .unwrap();
-        assert_eq!(inspection.new_name, "echo");
+        assert_eq!(inspection.new_name.unwrap().as_str(), "echo");
         assert_eq!(inspection.id.as_deref(), Some("org.test.echo"));
         assert!(inspection.options.candidates.is_empty() && inspection.publisher_fingerprint.is_none());
 
-        install(&fixture, &state, &path, InstallAction::New("echo".into())).unwrap();
-        assert_eq!(get(&state, "echo").unwrap(), "Echo :////api/hello");
+        install(&fixture, &state, &path, InstallAction::New("echo".into()))
+            .await
+            .unwrap();
+        assert_eq!(get(&state, "echo").await.unwrap(), "Echo :////api/hello");
         assert_eq!(
             fs::read_to_string(fixture.front_root().join("echo/index.html")).unwrap(),
             "one"
         );
         let record = state
-            .lapps()
-            .lapp("echo")
+            .lapps
+            .get_entry("echo")
             .unwrap()
+            .lapp()
             .user_settings_read()
             .install
             .clone()
@@ -1343,24 +1804,29 @@ mod install {
             .lapps
             .inspect_lar(&fs::read(&path).unwrap(), "echo-0.1.0.lar")
             .unwrap();
-        assert_eq!(again.new_name, "echo-2");
+        assert_eq!(again.new_name.unwrap().as_str(), "echo-1");
         assert_eq!(again.options.candidates.len(), 1);
-        install(&fixture, &state, &path, InstallAction::New("echo-2".into())).unwrap();
-        assert!(get(&state, "echo-2").is_ok() && get(&state, "echo").is_ok());
+        install(&fixture, &state, &path, InstallAction::New("echo-1".into()))
+            .await
+            .unwrap();
+        assert!(get(&state, "echo-1").await.is_ok() && get(&state, "echo").await.is_ok());
     }
 
-    #[test]
-    fn update_keeps_the_decisions_and_the_data_and_starts_the_new_backend() {
+    #[tokio::test]
+    async fn update_keeps_the_decisions_and_the_data_and_starts_the_new_backend() {
         let fixture = Fixture::new("install-update");
         fs::create_dir_all(&fixture.settings().back_root).unwrap();
         let state = fixture.state();
         let first = lar(&fixture, "echo-0.1.0.lar", ECHO_MANIFEST, "one", None);
-        install(&fixture, &state, &first, InstallAction::New("echo".into())).unwrap();
+        install(&fixture, &state, &first, InstallAction::New("echo".into()))
+            .await
+            .unwrap();
 
-        assert!(get(&state, "echo").is_ok());
+        assert!(get(&state, "echo").await.is_ok());
         state
-            .lapps()
+            .lapps
             .update_lapp(UpdateQuery::new("echo").autoload(true))
+            .await
             .unwrap();
         let data = fixture.settings().data_root.join("echo");
         fs::create_dir_all(&data).unwrap();
@@ -1373,19 +1839,21 @@ mod install {
             "two",
             None,
         );
-        install(&fixture, &state, &second, InstallAction::Update("echo".into())).unwrap();
+        install(&fixture, &state, &second, InstallAction::Update("echo".into()))
+            .await
+            .unwrap();
 
         {
-            let lapps = state.lapps();
-            let lapp = lapps.lapp("echo").unwrap();
-            let user = lapp.user_settings_read();
+            let lapps = &state.lapps;
+            let lapp = lapps.get_entry("echo").unwrap();
+            let user = lapp.lapp().user_settings_read();
             assert!(user.autoload());
             assert_eq!(user.install.as_ref().unwrap().version, "0.2.0");
             // The version the lapp last ran with is for `init`, the installation does not touch it.
             assert_eq!(user.application.app.version, "0.1.0");
         }
         assert!(!state.lapps.is_running("echo"));
-        assert!(get(&state, "echo").is_ok());
+        assert!(get(&state, "echo").await.is_ok());
         assert_eq!(
             fs::read_to_string(fixture.front_root().join("echo/index.html")).unwrap(),
             "two"
@@ -1397,32 +1865,106 @@ mod install {
         assert_eq!(fs::read_to_string(data.join("kept.txt")).unwrap(), "data");
     }
 
-    #[test]
-    fn what_is_not_allowed_is_refused() {
+    #[tokio::test]
+    async fn update_and_removal_change_nothing_until_the_backend_stops() {
+        let fixture = Fixture::new("install-busy");
+        fs::create_dir_all(&fixture.settings().back_root).unwrap();
+
+        let probe_name = String::from("probe");
+        let state = fixture.state();
+        let (settings, front_root) = (fixture.settings().clone(), fixture.front_root());
+        let manifest = ECHO_MANIFEST.replace("echo", &probe_name);
+        let first = lar_with_back(&fixture, "probe-0.1.0.lar", &manifest, "one", None, &probe_name);
+        let second = lar_with_back(
+            &fixture,
+            "probe-0.2.0.lar",
+            &manifest.replace("0.1.0", "0.2.0"),
+            "two",
+            None,
+            &probe_name,
+        );
+        install(&fixture, &state, &first, InstallAction::New(probe_name.clone()))
+            .await
+            .unwrap();
+        assert_eq!(request(&state, &probe_name, "count").await.unwrap(), "1");
+
+        let page = || fs::read_to_string(front_root.join("probe/index.html")).unwrap();
+        let leftovers = || {
+            let dirs = [&settings.back_root, &front_root];
+            dirs.iter()
+                .any(|root| root.join(".probe.tmp").exists() || root.join(".probe.new").exists())
+        };
+        let is_stopping = |err: &LappError| matches!(err, LappError::Stopping(name) if name.as_str() == "probe");
+
+        let (looping, ()) = tokio::join!(request(&state, &probe_name, "loop"), async {
+            pause(50).await;
+            // While the update waits for the backend, the lapp takes no requests.
+            let (updated, refused) = tokio::join!(
+                install(&fixture, &state, &second, InstallAction::Update(probe_name.clone())),
+                async {
+                    pause(50).await;
+                    request(&state, &probe_name, "count").await
+                }
+            );
+            assert!(updated.as_ref().is_err_and(is_stopping), "{updated:?}");
+            assert!(is_error(&refused, is_stopping), "{refused:?}");
+            assert!(page() == "one" && !leftovers());
+
+            let removed = state.lapps.remove_lapp(&probe_name, true, &front_root).await;
+            assert!(removed.as_ref().is_err_and(is_stopping), "{removed:?}");
+            assert!(page() == "one" && settings.user_config_path(&probe_name).exists());
+            assert!(state.lapps.is_running(&probe_name));
+
+            state.lapps.terminate_lapp(&probe_name).await.unwrap();
+            install(&fixture, &state, &second, InstallAction::Update(probe_name.clone()))
+                .await
+                .unwrap();
+        });
+        assert!(is_terminated(&looping), "{looping:?}");
+        assert_eq!(page(), "two");
+        assert_eq!(state.lapps.lapps()[0].manifest_settings.application.version, "0.2.0");
+        // The new backend, not the one that was running.
+        assert_eq!(request(&state, &probe_name, "count").await.unwrap(), "1");
+
+        let (looping, ()) = tokio::join!(request(&state, &probe_name, "loop"), async {
+            pause(50).await;
+            let removed = state.lapps.remove_lapp(&probe_name, true, &front_root).await;
+            assert!(removed.as_ref().is_err_and(is_stopping), "{removed:?}");
+
+            state.lapps.terminate_lapp(&probe_name).await.unwrap();
+            state.lapps.remove_lapp(&probe_name, true, &front_root).await.unwrap();
+        });
+        assert!(is_terminated(&looping), "{looping:?}");
+        assert!(state.lapps.get_entry(&probe_name).is_none());
+        assert!(!settings.back_root.join(&probe_name).exists() && !front_root.join(&probe_name).exists());
+        assert!(is_error(&request(&state, &probe_name, "ok").await, |err| matches!(
+            err,
+            LappError::NotFound(_)
+        )));
+    }
+
+    #[tokio::test]
+    async fn what_is_not_allowed_is_refused() {
         let fixture = Fixture::new("install-refused");
         fs::create_dir_all(&fixture.settings().back_root).unwrap();
         let state = fixture.state();
         let key = laplace_lar::generate_key();
         let signed = lar(&fixture, "echo-0.1.0.lar", ECHO_MANIFEST, "one", Some(&key));
-        install(&fixture, &state, &signed, InstallAction::New("echo".into())).unwrap();
+        install(&fixture, &state, &signed, InstallAction::New("echo".into()))
+            .await
+            .unwrap();
         let refused = |result: Result<(), LappError>| matches!(result, Err(LappError::Install(_)));
 
         // Another publisher, and an unsigned archive, do not update a signed lapp.
         let stranger = laplace_lar::generate_key();
         let foreign = lar(&fixture, "echo-0.2.0.lar", ECHO_MANIFEST, "evil", Some(&stranger));
-        assert!(refused(install(
-            &fixture,
-            &state,
-            &foreign,
-            InstallAction::Update("echo".into())
-        )));
+        assert!(refused(
+            install(&fixture, &state, &foreign, InstallAction::Update("echo".into())).await
+        ));
         let unsigned = lar(&fixture, "echo-0.3.0.lar", ECHO_MANIFEST, "evil", None);
-        assert!(refused(install(
-            &fixture,
-            &state,
-            &unsigned,
-            InstallAction::Update("echo".into())
-        )));
+        assert!(refused(
+            install(&fixture, &state, &unsigned, InstallAction::Update("echo".into())).await
+        ));
         assert_eq!(
             fs::read_to_string(fixture.front_root().join("echo/index.html")).unwrap(),
             "one"
@@ -1431,26 +1973,26 @@ mod install {
         // Names: taken, reserved, invalid, not a version of that lapp.
         for name in ["echo", "laplace", "vendor", "Bad Name", ""] {
             assert!(
-                refused(install(&fixture, &state, &signed, InstallAction::New(name.into()))),
+                refused(install(&fixture, &state, &signed, InstallAction::New(name.into())).await),
                 "{name}"
             );
         }
-        assert!(refused(install(
-            &fixture,
-            &state,
-            &signed,
-            InstallAction::Update("other".into())
-        )));
+        assert!(refused(
+            install(&fixture, &state, &signed, InstallAction::Update("other".into())).await
+        ));
 
         // Not the archive that was inspected.
-        let result = state.lapps.install_lar(
-            &fs::read(&signed).unwrap(),
-            "echo-0.1.0.lar",
-            "00",
-            &InstallAction::New("x".into()),
-            false,
-            &fixture.front_root(),
-        );
+        let result = state
+            .lapps
+            .install_lar(
+                &fs::read(&signed).unwrap(),
+                "echo-0.1.0.lar",
+                "00",
+                &InstallAction::New("x".into()),
+                false,
+                &fixture.front_root(),
+            )
+            .await;
         assert!(matches!(result, Err(LappError::Install(_))));
 
         // A manifest that does not pass the checks. A signature that does not hold is refused by
@@ -1463,39 +2005,43 @@ mod install {
     }
 
     /// The `echo` lapp installed from an archive, with the settings `user` appended to its decisions.
-    fn installed_echo(test: &str, user: &str) -> (Fixture, State) {
+    async fn installed_echo(test: &str, user: &str) -> (Fixture, State) {
         let fixture = Fixture::new(test);
         fs::create_dir_all(&fixture.settings().back_root).unwrap();
         let state = fixture.state();
         let path = lar(&fixture, "echo-0.1.0.lar", ECHO_MANIFEST, "one", None);
+        let echo_name = LappName::new("echo").unwrap();
 
-        install(&fixture, &state, &path, InstallAction::New("echo".into())).unwrap();
+        install(&fixture, &state, &path, InstallAction::New(echo_name.into()))
+            .await
+            .unwrap();
 
         if !user.is_empty() {
-            let config = fixture.settings().user_config_path("echo");
+            let config = fixture.settings().user_config_path(&echo_name);
             let decisions = fs::read_to_string(&config).unwrap();
             fs::write(
                 &config,
                 decisions.replacen("[application]", &format!("[application]\n{user}"), 1),
             )
             .unwrap();
-            state.lapps.guard().register("echo").unwrap();
+            state.lapps.register_anew(echo_name).await.unwrap();
         }
         (fixture, state)
     }
 
-    #[test]
-    fn removed_lapp_leaves_nothing_but_its_data() {
-        let (fixture, state) = installed_echo("remove", "");
+    #[tokio::test]
+    async fn removed_lapp_leaves_nothing_but_its_data() {
+        let (fixture, state) = installed_echo("remove", "").await;
         let (settings, front_root) = (fixture.settings().clone(), &fixture.front_root());
-        assert!(get(&state, "echo").is_ok());
+        let echo_name = String::from("echo");
+        assert!(get(&state, &echo_name).await.is_ok());
 
         state
             .lapps
-            .guard()
-            .update_lapp(UpdateQuery::new("echo").autoload(true))
+            .update_lapp(UpdateQuery::new(&echo_name).autoload(true))
+            .await
             .unwrap();
-        let data = settings.data_root.join("echo");
+        let data = settings.data_root.join(&echo_name);
         fs::create_dir_all(&data).unwrap();
         fs::write(data.join("kept.txt"), "data").unwrap();
         // The leftovers of installations go with the lapp.
@@ -1504,7 +2050,7 @@ mod install {
             fs::create_dir_all(settings.back_root.join(leftover)).unwrap();
         }
 
-        let info = state.lapps.removal_info("echo", front_root).unwrap();
+        let info = state.lapps.removal_info(&echo_name, front_root).unwrap();
         assert_eq!(
             (info.title.as_str(), info.id.as_deref()),
             ("Echo", Some("org.test.echo"))
@@ -1512,12 +2058,12 @@ mod install {
         assert!(info.has_default_data && info.external_data_dir.is_none());
 
         assert_eq!(
-            state.lapps.remove_lapp("echo", false, front_root).unwrap(),
+            state.lapps.remove_lapp(&echo_name, false, front_root).await.unwrap(),
             RemovedData::Kept(data.clone())
         );
-        assert!(state.lapps.guard().lapp("echo").is_none());
+        assert!(state.lapps.get_entry(&echo_name).is_none());
         assert!(matches!(
-            get(&state, "echo"),
+            get(&state, &echo_name).await,
             Err(HttpError::Lapp(LappError::NotFound(_)))
         ));
         for root in [settings.back_root.as_path(), front_root] {
@@ -1528,50 +2074,53 @@ mod install {
                 .collect();
             assert!(left.is_empty(), "{left:?}");
         }
-        assert!(!settings.user_config_path("echo").exists());
+        assert!(!settings.user_config_path(&echo_name).exists());
         assert_eq!(fs::read_to_string(data.join("kept.txt")).unwrap(), "data");
         // Its scheme stays registered, and serves nothing.
-        assert!(state.window_csp("echo").is_none());
+        assert!(state.window_csp(&echo_name).is_none());
         assert!(state.window_csp("laplace").is_some());
         assert!(!state.claim_scheme("laplace"));
 
         // The next lapp of the name starts anew, without the decisions of the removed one.
         let path = fixture.root.join("echo-0.1.0.lar");
-        install(&fixture, &state, &path, InstallAction::New("echo".into())).unwrap();
+        install(&fixture, &state, &path, InstallAction::New(echo_name.clone()))
+            .await
+            .unwrap();
         assert!(
             !state
                 .lapps
-                .guard()
-                .lapp("echo")
+                .get_entry(&echo_name)
                 .unwrap()
+                .lapp()
                 .user_settings_read()
                 .autoload()
         );
-        assert!(get(&state, "echo").is_ok());
-        assert!(state.window_csp("echo").is_some());
+        assert!(get(&state, &echo_name).await.is_ok());
+        assert!(state.window_csp(&echo_name).is_some());
 
         // Now with the data.
         assert_eq!(
-            state.lapps.remove_lapp("echo", true, front_root).unwrap(),
+            state.lapps.remove_lapp(&echo_name, true, front_root).await.unwrap(),
             RemovedData::Removed
         );
         assert!(!data.exists());
         assert!(matches!(
-            state.lapps.remove_lapp("echo", true, front_root),
+            state.lapps.remove_lapp(&echo_name, true, front_root).await,
             Err(LappError::NotFound(_))
         ));
     }
 
-    #[test]
-    fn data_outside_of_the_default_directory_is_never_removed() {
+    #[tokio::test]
+    async fn data_outside_of_the_default_directory_is_never_removed() {
         let fixture_root = env::temp_dir().join(format!("laplace-lapps-{}-remove-outside-data", process::id()));
         fs::remove_dir_all(&fixture_root).ok();
         let outside = fixture_root.join("mine");
         fs::create_dir_all(&outside).unwrap();
         fs::write(outside.join("note.md"), "mine").unwrap();
+        let echo_name = String::from("echo");
 
         for data_dir in [outside.to_str().unwrap().to_owned(), "../../mine2".to_owned()] {
-            let (fixture, state) = installed_echo("remove-outside", &format!("data_dir = \"{data_dir}\"\n"));
+            let (fixture, state) = installed_echo("remove-outside", &format!("data_dir = \"{data_dir}\"\n")).await;
             let front_root = fixture.front_root();
             let relative = fixture.root.join("mine2");
 
@@ -1585,9 +2134,9 @@ mod install {
             };
 
             // An empty default directory is not data.
-            fs::create_dir_all(fixture.settings().data_root.join("echo")).unwrap();
+            fs::create_dir_all(fixture.settings().data_root.join(&echo_name)).unwrap();
 
-            let info = state.lapps.removal_info("echo", &front_root).unwrap();
+            let info = state.lapps.removal_info(&echo_name, &front_root).unwrap();
             let external = fs::canonicalize(external).unwrap();
             assert_eq!(
                 info.external_data_dir.as_deref(),
@@ -1597,102 +2146,113 @@ mod install {
             assert!(info.has_external_data && !info.has_default_data);
 
             assert_eq!(
-                state.lapps.remove_lapp("echo", true, &front_root).unwrap(),
+                state.lapps.remove_lapp(&echo_name, true, &front_root).await.unwrap(),
                 RemovedData::None
             );
             assert_eq!(fs::read_to_string(external.join("note.md")).unwrap(), "mine");
-            assert!(!fixture.settings().data_root.join("echo").exists());
+            assert!(!fixture.settings().data_root.join(&echo_name).exists());
         }
         fs::remove_dir_all(fixture_root).ok();
     }
 
     /// `..` is resolved as the system does it — through the symlink — not by the text of the path.
     #[cfg(unix)]
-    #[test]
-    fn data_directory_is_told_by_where_it_leads() {
-        let (fixture, state) = installed_echo("remove-symlink-data", "data_dir = \"../../mine\"\n");
+    #[tokio::test]
+    async fn data_directory_is_told_by_where_it_leads() {
+        let (fixture, state) = installed_echo("remove-symlink-data", "data_dir = \"../../mine\"\n").await;
         let front = fixture.front_root();
         let data_root = &fixture.settings().data_root;
+        let echo_name = LappName::new("echo").unwrap();
 
         // `data/echo` is a link to `real/deep/echo`, so `data/echo/../../mine` is `real/mine`, while
         // the text of the path says `mine` next to `data`.
         let target = fixture.root.join("real/deep/echo");
         fs::create_dir_all(&target).unwrap();
         fs::create_dir_all(data_root).unwrap();
-        std::os::unix::fs::symlink(&target, data_root.join("echo")).unwrap();
+        std::os::unix::fs::symlink(&target, data_root.join(echo_name.as_str())).unwrap();
         let real = fixture.root.join("real/mine");
         fs::create_dir_all(&real).unwrap();
         fs::write(real.join("note.md"), "mine").unwrap();
 
-        let info = state.lapps.removal_info("echo", &front).unwrap();
+        let info = state.lapps.removal_info(&echo_name, &front).unwrap();
         assert_eq!(info.external_data_dir, Some(fs::canonicalize(&real).unwrap()));
         assert!(info.has_external_data && !info.has_default_data);
 
         // A data directory within the linked default one is still within it.
-        let config = fixture.settings().user_config_path("echo");
+        let config = fixture.settings().user_config_path(&echo_name);
         let decisions = fs::read_to_string(&config).unwrap();
         fs::write(&config, decisions.replace("../../mine", "notes")).unwrap();
-        state.lapps.guard().register("echo").unwrap();
+        state.lapps.register_anew(echo_name).await.unwrap();
         fs::create_dir_all(target.join("notes")).unwrap();
-        let info = state.lapps.removal_info("echo", &front).unwrap();
+        let info = state.lapps.removal_info(&echo_name, &front).unwrap();
         assert!(info.external_data_dir.is_none() && info.has_default_data);
 
         // The link goes with the lapp, what it leads to stays.
         assert_eq!(
-            state.lapps.remove_lapp("echo", true, &front).unwrap(),
+            state.lapps.remove_lapp(&echo_name, true, &front).await.unwrap(),
             RemovedData::Removed
         );
-        assert!(!data_root.join("echo").exists() && target.join("notes").exists());
+        assert!(!data_root.join(echo_name.as_str()).exists() && target.join("notes").exists());
         assert_eq!(fs::read_to_string(real.join("note.md")).unwrap(), "mine");
     }
 
-    #[test]
-    fn data_directory_within_the_default_one_goes_with_it() {
-        let (fixture, state) = installed_echo("remove-inner-data", "data_dir = \"notes\"\n");
+    #[tokio::test]
+    async fn data_directory_within_the_default_one_goes_with_it() {
+        let (fixture, state) = installed_echo("remove-inner-data", "data_dir = \"notes\"\n").await;
         let front = fixture.front_root();
-        let data = fixture.settings().data_root.join("echo");
+        let echo_name = String::from("echo");
+        let data = fixture.settings().data_root.join(&echo_name);
 
         // No directory at all, then one with the inner directory of the lapp.
-        let info = state.lapps.removal_info("echo", &front).unwrap();
+        let info = state.lapps.removal_info(&echo_name, &front).unwrap();
         assert!(!info.has_default_data && info.external_data_dir.is_none());
         fs::create_dir_all(data.join("notes")).unwrap();
         fs::write(data.join("notes/a.md"), "a").unwrap();
-        let info = state.lapps.removal_info("echo", &front).unwrap();
+        let info = state.lapps.removal_info(&echo_name, &front).unwrap();
         assert!(info.has_default_data && info.external_data_dir.is_none());
 
         assert_eq!(
-            state.lapps.remove_lapp("echo", true, &front).unwrap(),
+            state.lapps.remove_lapp(&echo_name, true, &front).await.unwrap(),
             RemovedData::Removed
         );
         assert!(!data.exists());
     }
 
-    #[test]
-    fn what_cannot_be_removed_and_what_is_left_of_a_failed_removal() {
-        let (fixture, state) = installed_echo("remove-refused", "");
+    #[tokio::test]
+    async fn what_cannot_be_removed_and_what_is_left_of_a_failed_removal() {
+        let (fixture, state) = installed_echo("remove-refused", "").await;
         let front = fixture.front_root();
 
-        for name in ["laplace", "vendor", "../echo", "", "missing"] {
-            assert!(state.lapps.remove_lapp(name, true, &front).is_err(), "{name}");
-            assert!(state.lapps.removal_info(name, &front).is_err(), "{name}");
+        for name in [
+            "laplace".to_owned(),
+            "vendor".to_owned(),
+            "../echo".to_owned(),
+            "".to_owned(),
+            "missing".to_owned(),
+        ] {
+            assert!(state.lapps.remove_lapp(&name, true, &front).await.is_err(), "{name}");
+            assert!(state.lapps.removal_info(&name, &front).is_err(), "{name}");
         }
-        assert!(get(&state, "echo").is_ok());
+        let echo_name = LappName::new("echo").unwrap();
+        assert!(get(&state, &echo_name).await.is_ok());
 
         // Out of the registry, but with files left: removed by the name all the same.
-        state.lapps.guard().unregister("echo");
-        let info = state.lapps.removal_info("echo", &front).unwrap();
-        assert_eq!((info.title.as_str(), info.id), ("echo", None));
+        state.lapps.unregister(echo_name).await;
+        let info = state.lapps.removal_info(&echo_name, &front).unwrap();
+        assert_eq!((info.title.as_str(), info.id), (echo_name.as_str(), None));
         assert_eq!(
-            state.lapps.remove_lapp("echo", false, &front).unwrap(),
+            state.lapps.remove_lapp(&echo_name, false, &front).await.unwrap(),
             RemovedData::None
         );
-        assert!(!fixture.settings().back_root.join("echo").exists() && !front.join("echo").exists());
-        assert!(!fixture.settings().user_config_path("echo").exists());
+        assert!(
+            !fixture.settings().back_root.join(echo_name.as_str()).exists() && !front.join(echo_name.as_str()).exists()
+        );
+        assert!(!fixture.settings().user_config_path(&echo_name).exists());
     }
 
-    #[test]
-    fn window_data_of_the_lapps_that_are_gone_is_a_leftover() {
-        let (fixture, state) = installed_echo("webdata", "");
+    #[tokio::test]
+    async fn window_data_of_the_lapps_that_are_gone_is_a_leftover() {
+        let (fixture, state) = installed_echo("webdata", "").await;
         let front = fixture.front_root();
         let launcher_config = fixture.settings().user_config_path("laplace");
         fs::write(
@@ -1700,58 +2260,69 @@ mod install {
             format!("lang = \"ru\"\n{}", fs::read_to_string(&launcher_config).unwrap()),
         )
         .unwrap();
+        let echo_name = String::from("echo");
 
         // A lapp of the registry is remembered, and is no leftover.
-        assert!(fs::read_to_string(&launcher_config).unwrap().contains("echo"));
+        assert!(fs::read_to_string(&launcher_config).unwrap().contains(&echo_name));
         assert!(state.lapps.web_data_leftovers().is_empty());
-        state.lapps.forget_web_data("echo");
-        assert!(fs::read_to_string(&launcher_config).unwrap().contains("echo"));
+        state.lapps.forget_web_data(&echo_name);
+        assert!(fs::read_to_string(&launcher_config).unwrap().contains(&echo_name));
 
         // Removed in the launcher: a leftover until it is cleaned, offered by the next inspection.
-        state.lapps.remove_lapp("echo", false, &front).unwrap();
-        assert_eq!(state.lapps.web_data_leftovers(), ["echo"]);
+        state.lapps.remove_lapp(&echo_name, false, &front).await.unwrap();
+        assert_eq!(state.lapps.web_data_leftovers(), [echo_name.as_str()]);
         let path = fixture.root.join("echo-0.1.0.lar");
         let inspection = state
             .lapps
             .inspect_lar(&fs::read(&path).unwrap(), "echo-0.1.0.lar")
             .unwrap();
-        assert_eq!(inspection.web_data_leftovers, ["echo"]);
+        assert_eq!(inspection.web_data_leftovers, [echo_name.as_str()]);
 
         // Installed again under the name without the cleaning: no leftover while it is there.
-        install(&fixture, &state, &path, InstallAction::New("echo".into())).unwrap();
+        install(&fixture, &state, &path, InstallAction::New(echo_name.clone()))
+            .await
+            .unwrap();
         assert!(state.lapps.web_data_leftovers().is_empty());
 
         // Removed by hand while the platform is closed: found at the next start.
         drop(state);
-        fs::remove_dir_all(fixture.settings().back_root.join("echo")).unwrap();
+        fs::remove_dir_all(fixture.settings().back_root.join(&echo_name)).unwrap();
         let state = fixture.state();
-        assert_eq!(state.lapps.web_data_leftovers(), ["echo"]);
+        assert_eq!(state.lapps.web_data_leftovers(), [echo_name.as_str()]);
         // Its scheme is registered at startup, for the cleaning.
-        assert!(!state.claim_scheme("echo"));
+        assert!(!state.claim_scheme(&echo_name));
 
-        state.lapps.forget_web_data("echo");
+        state.lapps.forget_web_data(&echo_name);
         assert!(state.lapps.web_data_leftovers().is_empty());
         let config = fs::read_to_string(&launcher_config).unwrap();
-        assert!(config.contains("lang = \"ru\"") && !config.contains("echo"), "{config}");
+        assert!(
+            config.contains("lang = \"ru\"") && !config.contains(&echo_name),
+            "{config}"
+        );
     }
 
-    #[test]
-    fn origin_of_a_lapp_that_is_gone_serves_the_cleaning_page_only() {
+    #[tokio::test]
+    async fn origin_of_a_lapp_that_is_gone_serves_the_cleaning_page_only() {
         use tauri::http::{Request, StatusCode};
 
-        let (fixture, state) = installed_echo("webdata-page", "");
+        let (fixture, state) = installed_echo("webdata-page", "").await;
+        let echo_name = String::from("echo");
         let get = |state: &State, window: &str, path: &str| {
             let request = Request::get(format!("lapp-echo://localhost{path}"))
                 .body(Vec::new())
                 .unwrap();
-            state.asset_response("echo", window, &request)
+            state.asset_response(&echo_name, window, &request)
         };
 
         // While the lapp is there, its window gets its frontend, and a cleaning window nothing.
-        assert_eq!(get(&state, "echo", "/index.html").body(), b"one");
+        assert_eq!(get(&state, &echo_name, "/index.html").body(), b"one");
         assert_eq!(get(&state, "clean:echo", "/index.html").status(), StatusCode::FORBIDDEN);
 
-        state.lapps.remove_lapp("echo", false, &fixture.front_root()).unwrap();
+        state
+            .lapps
+            .remove_lapp(&echo_name, false, &fixture.front_root())
+            .await
+            .unwrap();
         let page = get(&state, "clean:echo", "/index.html");
         assert_eq!(page.status(), StatusCode::OK);
         assert_eq!(page.headers()["Clear-Site-Data"], "\"cache\", \"storage\"");
@@ -1764,7 +2335,7 @@ mod install {
         assert_eq!(get(&state, "clean:echo", "/other.js").status(), StatusCode::NOT_FOUND);
 
         // Neither the window of the lapp that is gone, nor the cleaning window of another name.
-        for window in ["echo", "clean:other", "laplace"] {
+        for window in [&echo_name, "clean:other", "laplace"] {
             assert_eq!(
                 get(&state, window, "/index.html").status(),
                 StatusCode::FORBIDDEN,
@@ -1787,8 +2358,8 @@ mod install {
         (if clears { String::new() } else { body }, clears)
     }
 
-    #[test]
-    fn first_page_clears_the_origin_as_the_decisions_say() {
+    #[tokio::test]
+    async fn first_page_clears_the_origin_as_the_decisions_say() {
         const CLEAN: &str = "[application]\nenabled = true\nclean_web_data = true\n";
         const KEEP: &str = "[application]\nenabled = true\n";
 
@@ -1830,8 +2401,8 @@ mod install {
         // would show it unset after.
         let (_, applied) = state
             .lapps
-            .guard()
             .update_lapp(UpdateQuery::new("keep").clean_web_data(true))
+            .await
             .unwrap();
         assert_eq!(applied.clean_web_data, Some(true));
         let decisions = fs::read_to_string(fixture.settings().user_config_path("keep")).unwrap();
@@ -1845,8 +2416,8 @@ mod install {
         assert_eq!(start_page(&fixture.state(), "copied"), ("copied".to_owned(), false));
     }
 
-    #[test]
-    fn installed_lapp_clears_the_origin_only_if_the_user_has_said_so() {
+    #[tokio::test]
+    async fn installed_lapp_clears_the_origin_only_if_the_user_has_said_so() {
         for (clean, test) in [(true, "install-clean"), (false, "install-keep")] {
             let fixture = Fixture::new(test);
             fs::create_dir_all(&fixture.settings().back_root).unwrap();
@@ -1854,7 +2425,7 @@ mod install {
             let path = lar(&fixture, "echo-0.1.0.lar", ECHO_MANIFEST, "one", None);
             let content = fs::read(&path).unwrap();
             let inspection = state.lapps.inspect_lar(&content, "echo-0.1.0.lar").unwrap();
-            let install = |action: InstallAction, clean: bool| {
+            let install = async |action: InstallAction, clean: bool| {
                 state
                     .lapps
                     .install_lar(
@@ -1865,10 +2436,11 @@ mod install {
                         clean,
                         &fixture.front_root(),
                     )
+                    .await
                     .unwrap()
             };
 
-            install(InstallAction::New("echo".into()), clean);
+            install(InstallAction::New("echo".into()), clean).await;
             let decisions = fs::read_to_string(fixture.settings().user_config_path("echo")).unwrap();
             assert_eq!(decisions.contains("clean_web_data = true"), clean, "{decisions}");
             let first = if clean { String::new() } else { "one".to_owned() };
@@ -1876,13 +2448,13 @@ mod install {
             assert_eq!(start_page(&state, "echo"), ("one".to_owned(), false));
 
             // An update keeps the data of the window, whatever is asked.
-            install(InstallAction::Update("echo".into()), true);
+            install(InstallAction::Update("echo".into()), true).await;
             assert_eq!(start_page(&state, "echo"), ("one".to_owned(), false));
         }
     }
 
-    #[test]
-    fn installed_lapps_are_told_from_the_deployed_ones() {
+    #[tokio::test]
+    async fn installed_lapps_are_told_from_the_deployed_ones() {
         use laplace_app_lib::lapps::install::installed_lapp_dirs;
 
         let fixture = Fixture::new("install-dirs");
@@ -1907,8 +2479,8 @@ mod install {
         assert!(installed_lapp_dirs(&fixture.root.join("none"), &back, &front).is_empty());
     }
 
-    #[test]
-    fn failed_replacement_is_finished_or_undone_at_startup() {
+    #[tokio::test]
+    async fn failed_replacement_is_finished_or_undone_at_startup() {
         let fixture = Fixture::new("install-recover");
         let (back, front) = (fixture.settings().back_root.clone(), fixture.front_root());
         let write = |root: &PathBuf, dir: &str, content: &str| {
@@ -1941,5 +2513,42 @@ mod install {
         );
         assert_eq!(read(&front, ".b.prev"), Some("old".into()));
         assert!(!front.join(".b.new").exists());
+    }
+}
+
+/// Not tests but measurements, for the release build: `cargo make measure`.
+mod measure {
+    use super::*;
+
+    #[tokio::test]
+    #[ignore]
+    async fn measure_simple_request() {
+        const REQUESTS: u32 = 20_000;
+
+        let fixture = Fixture::new("measure-request").lapp("echo", MANIFEST, true, None);
+        let state = fixture.state();
+        assert!(get(&state, "echo").await.is_ok());
+
+        let started = Instant::now();
+        for _ in 0..REQUESTS {
+            get(&state, "echo").await.unwrap();
+        }
+        println!("simple request: {:?}", started.elapsed() / REQUESTS);
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn measure_compute() {
+        const STEPS: u64 = 3_000_000_000;
+
+        for _ in 0..2 {
+            let fixture = Fixture::new("measure-compute").lapp_with_back("probe", MANIFEST, Some("probe"), None);
+            let state = fixture.state();
+            assert!(request(&state, "probe", "ok").await.is_ok());
+
+            let started = Instant::now();
+            request(&state, "probe", &format!("compute?n={STEPS}")).await.unwrap();
+            println!("{STEPS} steps in {:?}", started.elapsed());
+        }
     }
 }

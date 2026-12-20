@@ -1,15 +1,15 @@
 use std::sync::{Arc, Mutex};
 
+use laplace_domain::lapp::name::ReservedLappName;
 use laplace_settings::LaplaceSettings;
-use laplace_settings::lapp::{EffectiveHosts, MAIN_NAME};
+use laplace_settings::lapp::EffectiveHosts;
 use papaya::HashSet;
 use tauri::Manager as _;
 
 use crate::assets::{FsStoredAssets, NoAssets};
 use crate::lang::Lang;
-use crate::lapps::manager::LappsGuard;
 use crate::lapps::webdata;
-pub use crate::lapps::{Lapp, LappError, LappResult, LappState, LappsManager};
+pub use crate::lapps::{Lapp, LappEntry, LappError, LappResult, LappState, LappsManager};
 
 #[cfg(target_os = "android")]
 pub mod android;
@@ -50,10 +50,10 @@ impl State {
     pub fn new(lang: Lang, lapps: LappsManager, assets: Arc<FsStoredAssets>) -> Self {
         // The leftovers too: their origins are cleaned through their schemes.
         let schemes = lapps
-            .guard()
-            .names()
-            .chain([MAIN_NAME])
-            .map(str::to_owned)
+            .registred_lapp_names()
+            .into_iter()
+            .map(Into::into)
+            .chain([ReservedLappName::LAUNCHER.to_owned()])
             .chain(lapps.web_data_leftovers())
             .collect();
 
@@ -67,10 +67,6 @@ impl State {
         }
     }
 
-    pub fn lapps(&self) -> LappsGuard<'_> {
-        self.lapps.guard()
-    }
-
     /// Whether the scheme of the lapp `lapp_name` is still to be registered: true once for a name.
     pub fn claim_scheme(&self, lapp_name: &str) -> bool {
         self.schemes.pin().insert(lapp_name.to_owned())
@@ -80,9 +76,9 @@ impl State {
     /// the launcher, which is not in it and needs nothing external. None for any other name — a
     /// removed lapp, whose scheme is still registered.
     pub fn window_csp(&self, lapp_name: &str) -> Option<String> {
-        match self.lapps().lapp(lapp_name) {
-            Some(lapp) => Some(lapp.csp(lapp_name)),
-            None if lapp_name == MAIN_NAME => {
+        match self.lapps.get_entry(lapp_name) {
+            Some(lapp) => Some(lapp.lapp().csp()),
+            None if ReservedLappName::check_launcher(lapp_name) => {
                 Some(csp::policy(lapp_name, &Default::default(), &EffectiveHosts::default()))
             },
             None => None,
@@ -112,9 +108,9 @@ impl State {
                 // clears what a window has kept at the origin and goes on to the start page.
                 if path == assets::START_PAGE
                     && self
-                        .lapps()
-                        .lapp(lapp_name)
-                        .is_some_and(|lapp| lapp.take_clean_web_data())
+                        .lapps
+                        .get_entry(lapp_name)
+                        .is_some_and(|lapp| lapp.lapp().take_clean_web_data())
                 {
                     log::info!("The window of lapp '{lapp_name}' clears the data of its origin first");
                     return webdata::page(&csp, true);
@@ -185,7 +181,10 @@ pub fn run_desktop(settings: LaplaceSettings) {
     // What a failed installation of a lapp has left is finished or undone first.
     lapps::install::recover(&[&settings.lapps.back_root, &settings.platform.frontend_assets_root]);
 
-    let lang = Lang::new(settings.platform.lang, Some(settings.lapps.user_config_path(MAIN_NAME)));
+    let lang = Lang::new(
+        settings.platform.lang,
+        Some(settings.lapps.user_config_path(ReservedLappName::LAUNCHER)),
+    );
     let lapps = LappsManager::load(settings.lapps);
 
     start(lang, lapps, FsStoredAssets::new(settings.platform.frontend_assets_root))
@@ -224,10 +223,13 @@ pub fn run_mobile() {
 
     // What a failed installation of a lapp has left is finished or undone first.
     lapps::install::recover(&[&settings.lapps.back_root, &settings.platform.frontend_assets_root]);
-    let lapps = LappsManager::load(&settings.lapps);
+    let lapps = LappsManager::load(settings.lapps.clone());
 
     start(
-        Lang::new(settings.platform.lang, Some(settings.lapps.user_config_path(MAIN_NAME))),
+        Lang::new(
+            settings.platform.lang,
+            Some(settings.lapps.user_config_path(ReservedLappName::LAUNCHER)),
+        ),
         lapps,
         FsStoredAssets::new(settings.platform.frontend_assets_root),
     )
@@ -267,6 +269,7 @@ fn start(lang: Lang, lapps: LappsManager, assets: FsStoredAssets) {
             api::laplace::update_lapp,
             api::laplace::open_lapp,
             api::laplace::stop_lapp,
+            api::laplace::terminate_lapp,
             api::laplace::inspect_lar,
             api::laplace::install_lar,
             api::laplace::removal_info,

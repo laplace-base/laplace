@@ -27,11 +27,10 @@ pub fn subscribe(app: AppHandle, webview_window: WebviewWindow, channel: Channel
 /// Hands a message of the calling window to its backend.
 #[tauri::command]
 pub async fn send_to_back(app: AppHandle, webview_window: WebviewWindow, message: Vec<u8>) -> Result<(), String> {
-    let lapp_name = webview_window.label().to_owned();
-
-    tauri::async_runtime::spawn_blocking(move || app.state::<State>().lapps.send_to_back(&lapp_name, &message))
+    app.state::<State>()
+        .lapps
+        .send_to_back(webview_window.label(), message)
         .await
-        .map_err(|err| format!("The message handling task has failed: {err}"))
-        .and_then(|result| result.map_err(Into::into))
-        .inspect_err(|err| log::error!("{err}"))
+        .map_err(Into::into)
+        .inspect_err(|err: &String| log::error!("{err}"))
 }

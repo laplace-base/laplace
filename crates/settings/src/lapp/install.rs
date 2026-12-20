@@ -7,6 +7,8 @@
 
 use std::path::PathBuf;
 
+use laplace_domain::lapp::name::owned::LappNameOwned;
+use laplace_domain::lapp::name::{LappName, LappNameError};
 use serde::{Deserialize, Serialize};
 use strum::IntoStaticStr;
 
@@ -15,7 +17,11 @@ use crate::lapp::LappSettings;
 /// Whether `id` is an application id: reverse domain notation, `org.laplace.todo` — at least two
 /// labels of `a-z`, `0-9` and `-`, not at the ends of a label, at most 255 characters.
 pub fn is_valid_id(id: &str) -> bool {
-    id.len() <= 255 && id.split('.').count() >= 2 && id.split('.').all(super::is_valid_name)
+    id.len() <= 255
+        && id.split('.').count() >= 2
+        && id
+            .split('.')
+            .all(|chunk| matches!(LappName::validate(chunk), Ok(_) | Err(LappNameError::ReservedName(_))))
 }
 
 /// What a lapp was installed from, in the user decisions (`[install]`): the truth about the lapp
@@ -48,7 +54,7 @@ pub struct ArchiveIdentity<'a> {
     pub publisher: Option<&'a str>,
     pub version: &'a str,
     /// The local name the archive proposes.
-    pub proposed_name: &'a str,
+    pub proposed_name: Option<&'a LappNameOwned>,
 }
 
 /// A lapp on this device, as far as its identity goes.
@@ -134,8 +140,8 @@ pub struct LarInspection {
     pub publisher_fingerprint: Option<String>,
     pub required: LappSettings,
     pub options: InstallOptions,
-    /// A free name for a new lapp, by the name the archive proposes; empty if it proposes none.
-    pub new_name: String,
+    /// A free name for a new lapp, by the name the archive proposes; None if it proposes none.
+    pub new_name: Option<LappNameOwned>,
     /// The names of the lapps that are gone but whose windows may have left data at their origins:
     /// a new lapp of such a name would get it, unless it is cleaned first.
     #[serde(default)]
@@ -205,7 +211,7 @@ pub fn install_options(archive: &ArchiveIdentity, installed: &[InstalledLapp]) -
         .iter()
         .filter(|lapp| match (archive.id, lapp.id()) {
             (Some(id), Some(lapp_id)) => id == lapp_id,
-            (None, None) => lapp.name == archive.proposed_name,
+            (None, None) => lapp.name == archive.proposed_name.map(|name| name.as_str()).unwrap_or(""),
             _ => false,
         })
         .map(|lapp| {
@@ -238,7 +244,9 @@ pub fn install_options(archive: &ArchiveIdentity, installed: &[InstalledLapp]) -
     InstallOptions {
         candidates,
         new_lapp_warnings,
-        is_proposed_name_free: !installed.iter().any(|lapp| lapp.name == archive.proposed_name),
+        is_proposed_name_free: !installed
+            .iter()
+            .any(|lapp| lapp.name == archive.proposed_name.map(|name| name.as_str()).unwrap_or("")),
     }
 }
 
@@ -272,15 +280,6 @@ mod tests {
         }
     }
 
-    fn archive<'a>(id: Option<&'a str>, publisher: Option<&'a str>, version: &'a str) -> ArchiveIdentity<'a> {
-        ArchiveIdentity {
-            id,
-            publisher,
-            version,
-            proposed_name: "todo",
-        }
-    }
-
     fn lapp<'a>(
         name: &'a str,
         install: Option<&'a InstallSettings>,
@@ -304,13 +303,14 @@ mod tests {
 
     #[test]
     fn application_ids() {
-        for valid in ["org.laplace.todo", "a.b", "com.my-site.app2"] {
+        for valid in ["org.laplace.todo", "aa.bb", "com.my-site.app2"] {
             assert!(is_valid_id(valid), "{valid}");
         }
-        let long = format!("a.{}", "b".repeat(254));
+        let long = format!("aa.{}", "b".repeat(254));
         for invalid in [
             "",
             "todo",
+            "a.b",
             "org..todo",
             ".org.todo",
             "Org.Todo",
@@ -325,11 +325,15 @@ mod tests {
     #[test]
     fn new_lapp_when_nothing_matches() {
         let other = install(Some("org.laplace.notes"), None, "0.1.0");
-        let options = install_options(&archive(Some(ID), Some("k1"), "0.1.0"), &[lapp(
-            "notes",
-            Some(&other),
-            None,
-        )]);
+        let options = install_options(
+            &ArchiveIdentity {
+                id: Some(ID),
+                publisher: Some("k1"),
+                version: "0.1.0",
+                proposed_name: Some(&LappNameOwned::new("todo").unwrap()),
+            },
+            &[lapp("notes", Some(&other), None)],
+        );
         assert_eq!(options, InstallOptions {
             candidates: vec![],
             new_lapp_warnings: vec![],
@@ -342,31 +346,44 @@ mod tests {
         let installed = install(Some(ID), Some("k1"), "0.1.0");
         let lapps = [lapp("todo", Some(&installed), Some(ID))];
 
-        let options = install_options(&archive(Some(ID), Some("k1"), "0.2.0"), &lapps);
+        let mut archive = ArchiveIdentity {
+            id: Some(ID),
+            publisher: Some("k1"),
+            version: "0.2.0",
+            proposed_name: Some(&LappNameOwned::new("todo").unwrap()),
+        };
+        let options = install_options(&archive, &lapps);
         assert_eq!(options.candidates, [candidate("todo", true, &[])]);
         // A new lapp is always possible, under another name here.
         assert!(options.new_lapp_warnings.is_empty() && !options.is_proposed_name_free);
 
-        let older = install_options(&archive(Some(ID), Some("k1"), "0.0.9"), &lapps);
+        archive.version = "0.0.9";
+        let older = install_options(&archive, &lapps);
         assert_eq!(older.candidates, [candidate("todo", true, &[Downgrade])]);
-        let same = install_options(&archive(Some(ID), Some("k1"), "0.1.0"), &lapps);
+
+        archive.version = "0.1.0";
+        let same = install_options(&archive, &lapps);
         assert_eq!(same.candidates, [candidate("todo", true, &[SameVersion])]);
-        let odd = install_options(&archive(Some(ID), Some("k1"), "next"), &lapps);
+
+        archive.version = "next";
+        let odd = install_options(&archive, &lapps);
         assert_eq!(odd.candidates, [candidate("todo", true, &[VersionsNotComparable])]);
     }
 
     #[test]
     fn unsigned_updates_unsigned_with_a_warning() {
         let installed = install(Some(ID), None, "0.1.0");
-        let options = install_options(&archive(Some(ID), None, "0.2.0"), &[lapp(
-            "todo",
-            Some(&installed),
-            Some(ID),
-        )]);
+        let archive = ArchiveIdentity {
+            id: Some(ID),
+            publisher: None,
+            version: "0.2.0",
+            proposed_name: Some(&LappNameOwned::new("todo").unwrap()),
+        };
+        let options = install_options(&archive, &[lapp("todo", Some(&installed), Some(ID))]);
         assert_eq!(options.candidates, [candidate("todo", true, &[Unsigned])]);
 
         // No installation record: deployed by a build, with the id of its manifest.
-        let options = install_options(&archive(Some(ID), None, "0.2.0"), &[lapp("todo", None, Some(ID))]);
+        let options = install_options(&archive, &[lapp("todo", None, Some(ID))]);
         assert_eq!(options.candidates, [candidate("todo", true, &[
             UnknownPublisher,
             Unsigned
@@ -379,16 +396,25 @@ mod tests {
         let unsigned = install(Some(ID), None, "0.1.0");
 
         for (archive_publisher, installed) in [(Some("k2"), &signed), (None, &signed), (Some("k1"), &unsigned)] {
-            let options = install_options(&archive(Some(ID), archive_publisher, "0.2.0"), &[lapp(
-                "todo",
-                Some(installed),
-                None,
-            )]);
+            let archive = ArchiveIdentity {
+                id: Some(ID),
+                publisher: archive_publisher,
+                version: "0.2.0",
+                proposed_name: Some(&LappNameOwned::new("todo").unwrap()),
+            };
+            let options = install_options(&archive, &[lapp("todo", Some(installed), None)]);
             assert_eq!(options.candidates, [candidate("todo", false, &[])]);
             assert_eq!(options.new_lapp_warnings, [PublisherConflict]);
         }
+
         // A signed archive does not update a lapp without a record either.
-        let options = install_options(&archive(Some(ID), Some("k1"), "0.2.0"), &[lapp("todo", None, Some(ID))]);
+        let archive = ArchiveIdentity {
+            id: Some(ID),
+            publisher: Some("k1"),
+            version: "0.2.0",
+            proposed_name: Some(&LappNameOwned::new("todo").unwrap()),
+        };
+        let options = install_options(&archive, &[lapp("todo", None, Some(ID))]);
         assert_eq!(options.candidates, [candidate("todo", false, &[])]);
     }
 
@@ -399,12 +425,21 @@ mod tests {
             install(Some(ID), Some("k1"), "0.3.0"),
             install(Some(ID), Some("k2"), "0.1.0"),
         );
+
         let lapps = [
             lapp("todo", Some(&first), None),
             lapp("todo-next", Some(&second), None),
             lapp("todo-fork", Some(&foreign), None),
         ];
-        let options = install_options(&archive(Some(ID), Some("k1"), "0.2.0"), &lapps);
+
+        let archive = ArchiveIdentity {
+            id: Some(ID),
+            publisher: Some("k1"),
+            version: "0.2.0",
+            proposed_name: Some(&LappNameOwned::new("todo").unwrap()),
+        };
+        let options = install_options(&archive, &lapps);
+
         assert_eq!(options.candidates, [
             candidate("todo", true, &[]),
             candidate("todo-next", true, &[Downgrade]),
@@ -418,16 +453,24 @@ mod tests {
         let named = install(None, None, "0.1.0");
         let with_id = install(Some(ID), None, "0.1.0");
 
-        let options = install_options(&archive(None, None, "0.2.0"), &[
+        let mut archive = ArchiveIdentity {
+            id: None,
+            publisher: None,
+            version: "0.2.0",
+            proposed_name: Some(&LappNameOwned::new("todo").unwrap()),
+        };
+        let options = install_options(&archive, &[
             lapp("todo", Some(&named), None),
             lapp("other", Some(&named), None),
         ]);
         assert_eq!(options.candidates, [candidate("todo", true, &[Unsigned])]);
 
         // An archive without an id is not a version of a lapp with one, nor the other way round.
-        let options = install_options(&archive(None, None, "0.2.0"), &[lapp("todo", Some(&with_id), None)]);
+        let options = install_options(&archive, &[lapp("todo", Some(&with_id), None)]);
         assert!(options.candidates.is_empty() && !options.is_proposed_name_free);
-        let options = install_options(&archive(Some(ID), None, "0.2.0"), &[lapp("todo", Some(&named), None)]);
+
+        archive.id = Some(ID);
+        let options = install_options(&archive, &[lapp("todo", Some(&named), None)]);
         assert!(options.candidates.is_empty());
     }
 

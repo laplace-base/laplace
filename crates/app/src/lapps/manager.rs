@@ -1,68 +1,53 @@
-use std::path::PathBuf;
-use std::sync::MutexGuard;
-use std::time::{Duration, Instant};
+use std::sync::Arc;
+use std::time::Duration;
 use std::{fs, thread};
 
-use anyhow::anyhow;
-use laplace_settings::laplace::LappsSettings;
+use laplace_domain::lapp::name::{GlobalLappNames, LappName, LappNameError};
+use laplace_settings::laplace::{LappsSettings, default_runtime_threads};
 use laplace_settings::lapp::update::UpdateQuery;
-use laplace_settings::lapp::{self, LappInfo, LappSide};
-use papaya::{HashMap, LocalGuard};
+use laplace_settings::lapp::{LappInfo, LappSide};
+use papaya::HashMap;
+use tokio::runtime::{Handle, Runtime};
+use truba::Context;
 use wasmtime::component::{HasSelf, Linker};
 use wasmtime::{Config, Engine};
 
 use crate::api::http::{self, Header, Request, Response, laplace};
 use crate::front::Subscriber;
-use crate::lapps::{Lapp, LappError, LappResult, LappState};
-use crate::wasi::WasiStates;
-
-/// How often the epoch of the engine advances: the granularity of the call deadline.
-pub const EPOCH_TICK: Duration = Duration::from_millis(10);
+use crate::lapps::actor::{self, BackWasm, Closing};
+use crate::lapps::{Lapp, LappEntry, LappError, LappResult};
 
 /// The header of a request of another lapp that names that lapp; the host sets it.
 pub const CALLER_HEADER: &str = "x-laplace-lapp";
 
-/// Advances the epoch of `engine` until the engine is dropped.
-fn start_epoch_ticker(engine: &Engine) {
-    let engine = engine.weak();
-    thread::spawn(move || {
-        while let Some(engine) = engine.upgrade() {
-            engine.increment_epoch();
-            drop(engine);
-            thread::sleep(EPOCH_TICK);
-        }
-    });
-}
+/// How long a command waits for the backend of a lapp to stop before it tells that the lapp is
+/// still stopping: the stop stays in the queue, and the user waits more or terminates the backend.
+pub const STOP_WAIT: Duration = Duration::from_secs(3);
 
-/// The limits of every instance of a lapp backend.
-pub struct InstanceLimits {
-    pub call_timeout_ms: u64,
-    pub memory_limit_bytes: usize,
-}
-
-impl InstanceLimits {
-    /// The deadline of a call that starts now.
-    pub fn call_deadline(&self) -> Instant {
-        Instant::now() + Duration::from_millis(self.call_timeout_ms)
-    }
-
-    /// The deadline of a call in epoch ticks, rounded up.
-    pub fn deadline_ticks(&self) -> u64 {
-        self.call_timeout_ms.div_ceil(EPOCH_TICK.as_millis() as u64).max(1)
-    }
-}
-
-/// The registry of the lapps: what their manifests require and what the user has decided, apart
-/// from the instances of their backends, which are started on demand.
+/// The registry of the lapps: what their manifests require and what the user has decided. The
+/// backends are owned by the actors of the lapps, which run on the runtime of the lapps; an actor
+/// is there from the registration of its lapp, its backend starts on demand.
 pub struct LappsManager {
-    engine: Engine,
-    /// The root of the default data directories of the lapps.
-    data_root: PathBuf,
-    limits: InstanceLimits,
-    linker: Linker<WasiStates>,
+    wasm: Arc<BackWasm>,
+    lapp_names: GlobalLappNames,
     /// The registry: lapps are added, replaced and removed while the platform runs.
-    lapps: HashMap<String, Lapp>,
+    lapps: HashMap<LappName, Arc<LappEntry>>,
     settings: LappsSettings,
+    /// The actors of the lapps, by the lapp names.
+    ctx: Context<LappName>,
+    /// The runtime of the lapps; there until the manager is dropped.
+    runtime: Option<Runtime>,
+    queue_timeout: Duration,
+    stop_wait: Duration,
+}
+
+impl Drop for LappsManager {
+    fn drop(&mut self) {
+        // Not waited for: a runtime cannot be, where the manager is dropped by asynchronous code.
+        if let Some(runtime) = self.runtime.take() {
+            runtime.shutdown_background();
+        }
+    }
 }
 
 impl LappsManager {
@@ -71,32 +56,55 @@ impl LappsManager {
         config.epoch_interruption(true);
 
         let engine = Engine::new(&config).expect("the engine config is valid");
-        start_epoch_ticker(&engine);
 
         let mut linker = Linker::new(&engine);
-        wasmtime_wasi::p2::add_to_linker_sync(&mut linker).expect("the WASI imports link");
+        wasmtime_wasi::p2::add_to_linker_async(&mut linker).expect("the WASI imports link");
         // The host capabilities are always linked; every function checks its permission itself.
-        laplace::lapp::front::add_to_linker::<_, HasSelf<WasiStates>>(&mut linker, |states| states)
+        laplace::lapp::front::add_to_linker::<_, HasSelf<_>>(&mut linker, |states| states)
             .expect("the front imports link");
-        laplace::lapp::database::add_to_linker::<_, HasSelf<WasiStates>>(&mut linker, |states| states)
+        laplace::lapp::database::add_to_linker::<_, HasSelf<_>>(&mut linker, |states| states)
             .expect("the database imports link");
-        wasmtime_wasi_http::p2::add_only_http_to_linker_sync(&mut linker).expect("the wasi:http imports link");
+        wasmtime_wasi_http::p2::add_only_http_to_linker_async(&mut linker).expect("the wasi:http imports link");
+
+        let threads = settings.runtime_threads.unwrap_or_else(|| {
+            let cores = thread::available_parallelism().map_or(1, Into::into);
+            default_runtime_threads(cores, cfg!(target_os = "android"))
+        });
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(threads.max(1))
+            .thread_name("lapps")
+            .enable_all()
+            .build()
+            .expect("the runtime of the lapps starts");
+        let queue_timeout = Duration::from_millis(settings.queue_timeout_ms.max(1));
 
         Self {
-            engine,
-            data_root: settings.data_root.clone(),
-            limits: InstanceLimits {
-                call_timeout_ms: settings.call_timeout_ms,
+            wasm: Arc::new(BackWasm {
+                engine,
+                linker,
+                data_root: settings.data_root.clone(),
                 memory_limit_bytes: usize::try_from(settings.memory_limit_mb.saturating_mul(1 << 20))
                     .unwrap_or(usize::MAX),
-            },
-            linker,
-            lapps: HashMap::new(), // RwLock::new(HashMap::new()),
+                long_call: queue_timeout,
+            }),
+            lapp_names: GlobalLappNames::default(),
+            lapps: HashMap::new(),
             settings,
+            ctx: Context::new(),
+            runtime: Some(runtime),
+            queue_timeout,
+            stop_wait: STOP_WAIT,
         }
     }
 
-    /// Registers the founded lapps and starts the backends of those that are enabled and autoloaded.
+    /// With `stop_wait` instead of [`STOP_WAIT`].
+    pub fn with_stop_wait(mut self, stop_wait: Duration) -> Self {
+        self.stop_wait = stop_wait;
+        self
+    }
+
+    /// Registers the founded lapps and tells the backends of those that are enabled and autoloaded
+    /// to start, without waiting for them.
     ///
     /// A lapp whose manifest or user settings cannot be read is skipped with an error in the log.
     pub fn load(settings: LappsSettings) -> Self {
@@ -119,13 +127,13 @@ impl LappsManager {
                 continue;
             };
 
-            let Ok(lapp_name) = entry.file_name().into_string() else {
+            let Ok(file_name) = entry.file_name().into_string() else {
                 log::error!("Lapp name {:?} is not valid UTF-8", entry.file_name());
                 continue;
             };
 
             // Hidden entries are the service directories of a lapp update.
-            if lapp_name.starts_with('.') {
+            if file_name.starts_with('.') {
                 continue;
             }
 
@@ -135,46 +143,39 @@ impl LappsManager {
                 continue;
             }
 
-            if lapp::is_reserved(&lapp_name) {
-                log::debug!("Skip '{}': the name is reserved by the platform", lapp_dir.display());
-                continue;
-            }
-
-            if !lapp::is_valid_name(&lapp_name) {
-                log::error!(
-                    "Lapp name '{lapp_name}' is invalid: only a-z, 0-9 and '-', not at either end, at most {} \
-                     characters",
-                    lapp::MAX_NAME_LEN
-                );
-                continue;
-            }
+            let lapp_name = match manager.lapp_names.get_or_insert(&file_name) {
+                Ok(lapp_name) => lapp_name,
+                Err(LappNameError::ReservedName(_reserved)) => {
+                    log::debug!("Skip '{}': the name is reserved by the platform", lapp_dir.display());
+                    continue;
+                },
+                Err(err) => {
+                    log::error!("Lapp name '{file_name}' is invalid: {err}");
+                    continue;
+                },
+            };
 
             if let Some(allowed_lapps) = &manager.settings().allowed
-                && !allowed_lapps.contains(&lapp_name)
+                && !allowed_lapps.contains(&file_name)
             {
                 continue;
             }
 
-            let Ok(lapp) = Lapp::read(manager.settings(), &lapp_name, &lapp_dir)
+            let Ok(lapp) = manager
+                .register(lapp_name)
                 .inspect_err(|err| log::error!("Failed to register lapp '{lapp_name}': {err}"))
             else {
                 continue;
             };
 
-            manager.lapps.pin().insert(lapp_name, lapp);
-        }
-
-        {
-            let lapps = manager.lapps.pin();
-            for (name, lapp) in &lapps {
-                if lapp.is_startup_active()
-                    && let Err(err) = manager.instance(name, lapp)
-                {
-                    log::error!("{err}");
-                }
+            if lapp.lapp().is_startup_active()
+                && let Some(back) = lapp.back_handle()
+                && let Err(err) = back.start_in_background()
+            {
+                log::error!("{err}");
             }
-            log::info!("Registered {} lapps", lapps.len());
         }
+        log::info!("Registered {} lapps", manager.lapps.pin().len());
         manager.remember_web_data();
 
         manager
@@ -184,56 +185,98 @@ impl LappsManager {
         &self.settings
     }
 
-    /// Whether the backend of the lapp `name` has an instance.
+    /// The runtime the actors of the lapps run on.
+    pub fn runtime(&self) -> &Handle {
+        self.runtime
+            .as_ref()
+            .expect("the runtime is there until the drop")
+            .handle()
+    }
+
+    /// The lapp `name` of the registry, with the way to its backend.
+    pub fn get_entry(&self, name: &str) -> Option<Arc<LappEntry>> {
+        self.lapps.pin().get(name).cloned()
+    }
+
+    fn existing(&self, name: impl AsRef<str> + Into<String>) -> LappResult<Arc<LappEntry>> {
+        self.get_entry(name.as_ref())
+            .ok_or_else(|| LappError::NotFound(name.into()))
+    }
+
+    /// The name of the lapp.
+    pub fn name(&self, name: impl AsRef<str>) -> Option<LappName> {
+        self.lapp_names.get(name.as_ref())
+    }
+
+    pub fn names(&self) -> &GlobalLappNames {
+        &self.lapp_names
+    }
+
+    pub fn registred_lapp_names(&self) -> Vec<LappName> {
+        self.lapps.pin().keys().cloned().collect()
+    }
+
+    /// Whether the backend of the lapp `name` has an instance, or is getting one.
     pub fn is_running(&self, name: &str) -> bool {
-        self.lapps.pin().get(name).is_some_and(|lapp| lapp.is_running())
+        self.get_entry(name).is_some_and(|lapp| lapp.is_running())
     }
 
     /// The registered lapps, sorted by name.
     pub fn lapps(&self) -> Vec<LappInfo> {
-        let mut lapps: Vec<_> = self./*registry()*/lapps.pin().iter().map(|(name, lapp)| lapp.info(name)).collect();
+        let mut lapps: Vec<_> = self.lapps.pin().values().map(|lapp| lapp.info()).collect();
         lapps.sort_by(|a, b| a.name.cmp(&b.name));
         lapps
     }
 
-    pub fn restart_lapp(&self, name: &str) -> LappResult<()> {
-        let lapps = self.guard();
-        let lapp = lapps.stop_lapp(name)?;
-        self.instance(name, lapp).map(drop)?;
+    /// The lapp `name`, if a window may be opened for it.
+    pub fn check_open(&self, name: &str) -> LappResult<Arc<Lapp>> {
+        let lapp = self.existing(name)?.lapp().clone();
 
-        Ok(())
+        if lapp.user_settings_read().enabled() {
+            Ok(lapp)
+        } else {
+            Err(LappError::NotEnabled(lapp.name()))
+        }
+    }
+
+    /// Stops the backend of the lapp `name` and starts it anew.
+    pub async fn restart_lapp(&self, name: &str) -> LappResult<()> {
+        let lapp = self.existing(name)?;
+        if !self.stop(&lapp).await {
+            return Err(LappError::Stopping(lapp.name()));
+        }
+        lapp.back()?.start().await
     }
 
     /// Hands a request of the frontend of the lapp `name` to its backend, starting it if needed.
-    pub fn handle_http(&self, name: &str, request: &Request) -> LappResult<Response> {
-        let lapps = self.guard();
-        let lapp = lapps.lapp(name).ok_or_else(|| LappError::NotFound(name.into()))?;
-        lapp.check_invoke_back(name)?;
-        self.call_handle(name, lapp, request)
+    pub async fn handle_http(&self, name: &str, request: Request) -> LappResult<Response> {
+        let lapp = self.existing(name)?;
+        lapp.lapp().check_invoke_back()?;
+        lapp.back()?.request(request, self.queue_timeout).await
     }
 
     /// Hands a request of the frontend of the lapp `caller` to the backend of the lapp `target`. Both
     /// have to agree: the caller by its manifest and its user, the target by its user. The target
     /// learns the caller from the `x-laplace-lapp` header, which the host sets.
-    pub fn request_lapp(&self, caller: &str, requested: &str, request: Request) -> LappResult<Response> {
-        let deny = |target: &str, reason| LappError::LappRequestDenied {
-            caller: caller.into(),
-            target: target.into(),
-            reason,
-        };
+    ///
+    /// The actor of the caller takes no part: the request waits in the queue of the target only.
+    pub async fn request_lapp(&self, caller: &str, requested: &str, request: Request) -> LappResult<Response> {
+        let requested = self.existing(requested)?.name();
+        let caller_lapp = self.existing(caller)?.lapp().clone();
+        let caller = caller_lapp.name();
+
+        let deny = |target: LappName, reason| LappError::LappRequestDenied { caller, target, reason };
         let method = http::convert::to_method_name(&request.method);
         let path = request.uri.path_and_query.split('?').next().unwrap_or_default();
 
-        let lapps = self.guard();
-        let caller_lapp = lapps.lapp(caller).ok_or_else(|| LappError::NotFound(caller.into()))?;
         let target = {
-            let user_settings = caller_lapp.user_settings_read();
-            if !user_settings.enabled() {
-                return Err(LappError::NotEnabled(caller.into()));
+            let caller_user_settings = caller_lapp.user_settings_read();
+            if !caller_user_settings.enabled() {
+                return Err(LappError::NotEnabled(caller));
             }
 
-            user_settings
-                .outgoing_target(&caller_lapp.manifest_settings, requested, method, path)
+            caller_user_settings
+                .outgoing_target(&caller_lapp.manifest_settings, requested.as_str(), method, path)
                 .map(str::to_owned)
                 .ok_or_else(|| {
                     deny(
@@ -242,26 +285,27 @@ impl LappsManager {
                     )
                 })?
         };
+
         // The lapp the manifest asks for, if the user has bound it to another one.
-        let bound = if target == requested {
+        let bound = if target == requested.as_str() {
             String::new()
         } else {
             format!(" (bound to '{requested}' of its manifest)")
         };
 
-        let Some(target_lapp) = lapps.lapp(&target) else {
-            return Err(LappError::NotFound(target));
-        };
+        let target_entry = self.get_entry(&target).ok_or_else(|| LappError::NotFound(target))?;
+        let target_lapp = target_entry.lapp();
+        let target = target_lapp.name();
 
         {
-            let user_settings = target_lapp.user_settings_read();
-            if !user_settings.enabled() {
+            let target_user_settings = target_lapp.user_settings_read();
+            if !target_user_settings.enabled() {
                 return Err(LappError::NotEnabled(target));
             }
 
-            if !user_settings.allows_incoming(&target_lapp.manifest_settings, caller, method, path) {
+            if !target_user_settings.allows_incoming(&target_lapp.manifest_settings, caller.as_str(), method, path) {
                 return Err(deny(
-                    &target,
+                    target,
                     format!("lapp '{target}'{bound} does not take {method} {path} from it"),
                 ));
             }
@@ -277,153 +321,62 @@ impl LappsManager {
             .retain(|header| !header.name.eq_ignore_ascii_case(CALLER_HEADER));
         request.headers.push(Header {
             name: CALLER_HEADER.into(),
-            value: caller.into(),
+            value: caller.to_string().into(),
         });
-        self.call_handle(&target, target_lapp, &request)
-    }
-
-    /// Calls `handle` of the backend of the lapp `name`, starting it if needed.
-    fn call_handle(&self, name: &str, lapp: &Lapp, request: &Request) -> LappResult<Response> {
-        let mut instance = self.instance(name, lapp)?;
-        let state = instance.as_mut().expect("the instance was started");
-
-        state.http_handle(request, &self.limits).map_err(|err| {
-            // A component is not entered again after a trap: the next request starts a new instance.
-            *instance = None;
-            log::debug!("Stop lapp '{name}' after a failed call");
-            LappError::wasm_call(name, self.limits.call_timeout_ms, err)
-        })
+        target_entry.back()?.request(request, self.queue_timeout).await
     }
 
     /// Subscribes the window of the lapp `name` to the messages of its backend, instead of the
     /// subscriber before.
     pub fn subscribe(&self, name: &str, subscriber: Subscriber) -> LappResult<()> {
-        let lapps = self.guard();
-        let lapp = lapps.lapp(name).ok_or_else(|| LappError::NotFound(name.into()))?;
-        lapp.check_invoke_back(name)?;
-        lapp.front.set(subscriber);
+        let lapp = self.existing(name)?;
+        lapp.lapp().check_invoke_back()?;
+        lapp.lapp().front.set(subscriber);
         Ok(())
     }
 
     /// Hands a message of the frontend of the lapp `name` to `on-message` of its backend.
-    pub fn send_to_back(&self, name: &str, message: &[u8]) -> LappResult<()> {
-        let lapps = self.guard();
-        let lapp = lapps.lapp(name).ok_or_else(|| LappError::NotFound(name.into()))?;
-        lapp.check_invoke_back(name)?;
-
-        let mut instance = self.instance(name, lapp)?;
-        let state = instance.as_mut().expect("the instance was started");
-        let on_message = state
-            .on_message
-            .ok_or_else(|| LappError::NoMessageHandler(name.into()))?;
-
-        state.on_message(on_message, message, &self.limits).map_err(|err| {
-            *instance = None;
-            log::debug!("Stop lapp '{name}' after a failed call");
-            LappError::wasm_call(name, self.limits.call_timeout_ms, err)
-        })
+    pub async fn send_to_back(&self, name: &str, message: Vec<u8>) -> LappResult<()> {
+        let lapp = self.existing(name)?;
+        lapp.lapp().check_invoke_back()?;
+        lapp.back()?.send_front(message, self.queue_timeout).await
     }
 
-    // The instance of the lapp backend, started if it is not running yet.
-    fn instance<'a>(&self, name: &str, lapp: &'a Lapp) -> LappResult<MutexGuard<'a, Option<LappState>>> {
-        // Only this lapp waits while its component compiles.
-        let mut instance = lapp.lock_instance();
-        if instance.is_none() {
-            log::debug!("Start lapp '{name}'");
-
-            let back_path = lapp
-                .back_path
-                .as_deref()
-                .ok_or_else(|| LappError::NoBackend(name.into()))?;
-
-            let compiled = lapp
-                .compiled(&self.engine, &self.linker, back_path)
-                .and_then(|compiled| compiled.clone().ok_or_else(|| anyhow!("Compiled lapp is none")))
-                .map_err(|error| LappError::Start {
-                    name: name.into(),
-                    error,
-                })?;
-            let context = lapp
-                .instance_context(name, &self.data_root)
-                .map_err(|error| LappError::Start {
-                    name: name.into(),
-                    error,
-                })?;
-            let mut state =
-                LappState::new(&self.engine, name.into(), &compiled.pre, context, &self.limits).map_err(|error| {
-                    LappError::Start {
-                        name: name.into(),
-                        error,
-                    }
-                })?;
-            state.on_message = compiled.on_message;
-
-            if let Some(init) = compiled.init {
-                let previous_version = lapp.previous_version();
-                state
-                    .init(init, previous_version.as_deref(), &self.limits)
-                    .map_err(|err| LappError::wasm_call(name, self.limits.call_timeout_ms, err))?
-                    .map_err(|message| LappError::Init {
-                        name: name.into(),
-                        message,
-                    })?;
-            }
-            lapp.remember_version();
-            *instance = Some(state);
-        }
-        Ok(instance)
-    }
-
-    pub fn guard(&self) -> LappsGuard<'_> {
-        LappsGuard {
-            guard: self.lapps.guard(),
-            lapps: &self.lapps,
-            settings: &self.settings,
+    /// Stops the backend of the lapp after the calls that are in its queue; whether it has stopped
+    /// within the wait of a command. If not, the stop stays in the queue.
+    async fn stop(&self, lapp: &LappEntry) -> bool {
+        match lapp.back_handle() {
+            Some(back) => back.stop(self.stop_wait).await,
+            None => true,
         }
     }
-}
 
-pub struct LappsGuard<'a> {
-    guard: LocalGuard<'a>,
-    lapps: &'a HashMap<String, Lapp>,
-    settings: &'a LappsSettings,
-}
-
-impl LappsGuard<'_> {
-    pub fn lapp(&self, name: &str) -> Option<&Lapp> {
-        self.lapps.get(name, &self.guard)
+    /// Stops the backend of the lapp `name` after the calls that are in its queue; the next request
+    /// starts it anew. The user decisions are not changed, and an open window stays open. A backend
+    /// that is still busy when the wait is over goes on stopping ([`Lapp::is_stopping`]).
+    pub async fn stop_lapp(&self, name: &str) -> LappResult<Arc<LappEntry>> {
+        let lapp = self.existing(name)?;
+        self.stop(&lapp).await;
+        Ok(lapp)
     }
 
-    pub fn names(&self) -> impl Iterator<Item = &str> {
-        self.lapps.keys(&self.guard).map(String::as_str)
-    }
-
-    /// Reads the lapp `name` from the disk and puts it into the registry, instead of the one that is
-    /// there: its backend is stopped, waiting for a call in progress, and its compiled component is
-    /// dropped with it, so the next request starts the new backend.
-    pub fn register(&self, name: &str) -> LappResult<&Lapp> {
-        let lapp_dir = self.settings.back_root.join(name);
-        let lapp = Lapp::read(self.settings, name, &lapp_dir)?;
-        if let Some(old) = self.lapps.insert(name.into(), lapp, &self.guard) {
-            old.lock_instance().take();
+    /// Stops the backend of the lapp `name` at once: its call in progress is interrupted, and
+    /// the requests in its queue are refused.
+    pub async fn terminate_lapp(&self, name: &str) -> LappResult<Arc<LappEntry>> {
+        let lapp = self.existing(name)?;
+        if let Some(back) = lapp.back_handle() {
+            back.terminate().await;
         }
-        self.lapp(name).ok_or_else(|| LappError::NotFound(name.into()))
-    }
-
-    /// Takes the lapp `name` out of the registry, stopping its backend.
-    pub fn unregister(&self, name: &str) -> Option<&Lapp> {
-        let lapp = self.lapps.remove(name, &self.guard)?;
-        lapp.lock_instance().take();
-        Some(lapp)
+        Ok(lapp)
     }
 
     /// Applies `query` to the user settings of its lapp, saves them and returns the applied part.
     ///
-    /// Disabling the lapp or changing its permissions stops its running backend; the next one is
-    /// started as usual, on the first request.
-    pub fn update_lapp(&self, query: UpdateQuery) -> LappResult<(&Lapp, UpdateQuery)> {
-        let name = &query.lapp_name;
-        let lapp = self.lapp(name).ok_or_else(|| LappError::NotFound(name.clone()))?;
+    /// Disabling the lapp or changing its permissions, hosts or call deadline stops its running
+    /// backend; the next one is started as usual, on the first request.
+    pub async fn update_lapp(&self, query: UpdateQuery) -> LappResult<(Arc<LappEntry>, UpdateQuery)> {
+        let entry = self.existing(&query.lapp_name)?;
+        let lapp = entry.lapp();
 
         let updated = {
             let mut user_settings = lapp.user_settings_write();
@@ -443,35 +396,124 @@ impl LappsGuard<'_> {
         let stops = updated.enabled == Some(false)
             || updated.allow_permission.is_some()
             || updated.deny_permission.is_some()
+            || updated.call_timeout_ms.is_some()
             || updated.changes_hosts_of(LappSide::Back);
 
-        if stops && lapp.lock_instance().take().is_some() {
-            log::debug!("Stop lapp '{}'", lapp.manifest_settings.lapp_name);
+        if stops {
+            self.stop(&entry).await;
         }
 
-        Ok((lapp, updated))
+        Ok((entry, updated))
     }
 
-    /// Stops the backend of the lapp `name`, waiting for a call in progress; the next request starts
-    /// it anew. The user decisions are not changed, and an open window stays open.
-    pub fn stop_lapp(&self, name: &str) -> LappResult<&Lapp> {
-        let lapp = self.lapp(name).ok_or_else(|| LappError::NotFound(name.into()))?;
+    /// Closes the backend of the lapp for requests and stops it, for an update or a removal of the
+    /// lapp: until the returned guard is dropped nothing starts the backend. A backend that is still
+    /// busy when the wait is over goes on stopping, and takes requests again.
+    pub(crate) async fn close(&self, lapp: &LappEntry) -> LappResult<Option<Closing>> {
+        let Some(back) = lapp.back_handle() else {
+            return Ok(None);
+        };
 
-        if lapp.lock_instance().take().is_some() {
-            log::debug!("Stop lapp '{name}'");
-        }
-
-        Ok(lapp)
-    }
-
-    /// Whether a window may be opened for the lapp `name`.
-    pub fn check_open(&self, name: &str) -> LappResult<&Lapp> {
-        let lapp = self.lapp(name).ok_or_else(|| LappError::NotFound(name.into()))?;
-
-        if lapp.user_settings_read().enabled() {
-            Ok(lapp)
+        let closing = back.close();
+        if back.stop(self.stop_wait).await {
+            Ok(Some(closing))
         } else {
-            Err(LappError::NotEnabled(name.into()))
+            Err(LappError::Stopping(lapp.name()))
         }
+    }
+
+    /// Reads the lapp `name` from the disk, puts it into the registry and starts the actor of its
+    /// backend, if it has one. A lapp of the name that is there is to be taken out first
+    /// ([`Self::unregister`]): the actor is known by the name.
+    pub(crate) fn register(&self, name: LappName) -> LappResult<Arc<LappEntry>> {
+        let lapp_dir = self.settings.back_root.join(name.as_str());
+        let lapp = Arc::new(Lapp::read(&self.settings, name, &lapp_dir)?);
+
+        let back = lapp.has_backend().then(|| {
+            let (back, inputs) = actor::channels(&self.ctx, name, &self.wasm.engine);
+            actor::spawn(
+                &self.ctx,
+                self.runtime(),
+                lapp.clone(),
+                &back,
+                inputs,
+                self.wasm.clone(),
+            );
+            back
+        });
+
+        let entry = Arc::new(LappEntry::new(lapp, back));
+        self.lapps.pin().insert(name, entry.clone());
+        Ok(entry)
+    }
+
+    /// Reads the lapp `name` from the disk anew, instead of the one in the registry.
+    pub async fn register_anew(&self, name: LappName) -> LappResult<Arc<LappEntry>> {
+        if let Some(lapp) = self.get_entry(name.as_str()) {
+            let _closing = self.close(&lapp).await?;
+            self.unregister(name).await;
+        }
+        self.register(name)
+    }
+
+    /// Takes the lapp `name` out of the registry and ends its actor with its backend and its
+    /// compiled component: at once, not when the last holder of the entry lets it go, so that a lapp
+    /// of the name can be registered next. A call in progress is waited for: a caller that must not
+    /// wait stops the backend first ([`Self::close`]).
+    pub async fn unregister(&self, name: LappName) {
+        let Some(lapp) = self.lapps.pin().remove(&name).cloned() else {
+            return;
+        };
+        if lapp.back_handle().is_some() {
+            self.ctx.stop_actor(&name).await;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Instant;
+    use std::{env, process};
+
+    use super::*;
+
+    #[tokio::test]
+    async fn actor_ends_when_the_entry_of_its_lapp_is_let_go() {
+        let root = env::temp_dir().join(format!("laplace-manager-{}-entry", process::id()));
+        fs::remove_dir_all(&root).ok();
+        let settings = LappsSettings {
+            back_root: root.join("back"),
+            config_root: root.join("config"),
+            data_root: root.join("data"),
+            runtime_threads: Some(1),
+            ..Default::default()
+        };
+        // The backend is never started: the file only tells that the lapp has one.
+        let lapp_dir = settings.back_root.join("lapp");
+        fs::create_dir_all(&lapp_dir).unwrap();
+        fs::write(lapp_dir.join("manifest.toml"), "[application]\ntitle = \"Test\"\n").unwrap();
+        fs::write(lapp_dir.join("back.wasm"), "").unwrap();
+
+        let manager = LappsManager::load(settings);
+        let name = LappName::new("lapp").unwrap();
+        let entry = manager.get_entry(&name).unwrap();
+        assert!(entry.back_handle().is_some());
+        assert_eq!(manager.ctx.actor_tasks(&name).len(), 1);
+
+        // Out of the registry past `unregister`: the actor is there while the entry is held.
+        manager.lapps.pin().remove(&name);
+        // The map lets go of what is removed from it later, by itself; here, now.
+        papaya::Guard::flush(&manager.lapps.guard());
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(manager.ctx.actor_tasks(&name).len(), 1);
+
+        drop(entry);
+        let started = Instant::now();
+        while !manager.ctx.actor_tasks(&name).is_empty() {
+            assert!(started.elapsed() < Duration::from_secs(5), "the actor has not ended");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        fs::remove_dir_all(&root).ok();
     }
 }

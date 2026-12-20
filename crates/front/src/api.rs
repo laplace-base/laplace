@@ -4,7 +4,8 @@ use laplace_settings::lapp::LappInfo;
 use laplace_settings::lapp::install::{InstallAction, LarInspection, RemovalInfo, Removed};
 use laplace_settings::lapp::update::UpdateQuery;
 use serde::Serialize;
-use wasm_bindgen::JsValue;
+use wasm_bindgen::closure::Closure;
+use wasm_bindgen::{JsCast, JsValue};
 
 pub async fn get_lang() -> JsValue {
     invoke_without_args("get_lang").await
@@ -21,6 +22,34 @@ pub async fn set_lang(lang: &str) -> Result<(), Error> {
     Ok(())
 }
 
+/// `bytes` as the JSON body of a command: `{"base64": "…"}`.
+fn base64_body(bytes: js_sys::Uint8Array) -> JsValue {
+    use base64::Engine as _;
+
+    let encoded = base64::engine::general_purpose::STANDARD.encode(bytes.to_vec());
+    let body = js_sys::Object::new();
+    js_sys::Reflect::set(&body, &"base64".into(), &encoded.into()).ok();
+    body.into()
+}
+
+/// `content` as the body of a command: raw bytes that turn into base64 by themselves if the
+/// message of the command is sent as JSON — on Android always, elsewhere when the raw way has
+/// failed. `JSON.stringify` asks a value for its `toJSON` first, so the bytes are given one;
+/// without it they would go as an array of numbers. Sent raw, the bytes are not encoded at all.
+fn binary_body(content: &[u8]) -> Result<JsValue, Error> {
+    thread_local! {
+        static ENCODE: js_sys::Function = Closure::<dyn Fn(js_sys::Uint8Array) -> JsValue>::new(base64_body)
+            .into_js_value()
+            .unchecked_into();
+    }
+
+    let body = js_sys::Uint8Array::from(content);
+    // Bound in JavaScript, so that the bytes and their `toJSON` are collected together.
+    let to_json = ENCODE.with(|encode| encode.bind1(&JsValue::NULL, &body));
+    js_sys::Reflect::set(&body, &"toJSON".into(), &to_json)?;
+    Ok(body.into())
+}
+
 /// Hands the archive `content` of the file `file_name` to the host as the raw body of the command;
 /// what the archive is and what can be done with it.
 pub async fn inspect_lar(file_name: &str, content: &[u8]) -> Result<LarInspection, Error> {
@@ -30,8 +59,7 @@ pub async fn inspect_lar(file_name: &str, content: &[u8]) -> Result<LarInspectio
     let options = js_sys::Object::new();
     js_sys::Reflect::set(&options, &"headers".into(), &headers)?;
 
-    let body = js_sys::Uint8Array::from(content);
-    let inspection = try_invoke_with_options("inspect_lar", body.into(), options.into()).await?;
+    let inspection = try_invoke_with_options("inspect_lar", binary_body(content)?, options.into()).await?;
 
     Ok(serde_wasm_bindgen::from_value(inspection)?)
 }
@@ -121,8 +149,15 @@ pub async fn update_lapp(query: &UpdateQuery) -> Result<LappInfo, Error> {
     Ok(serde_wasm_bindgen::from_value(info)?)
 }
 
-/// Stops the backend of the lapp `name`; its window, if open, stays.
+/// Stops the backend of the lapp `name`; its window, if open, stays. A backend that is still busy
+/// with a call is told as stopping: asked again, the stop is waited for more.
 pub async fn stop_lapp(name: &str) -> Result<LappInfo, Error> {
     let info = try_invoke("stop_lapp", serde_wasm_bindgen::to_value(&NameArgs { name })?).await?;
+    Ok(serde_wasm_bindgen::from_value(info)?)
+}
+
+/// Stops the backend of the lapp `name` at once, interrupting its call in progress.
+pub async fn terminate_lapp(name: &str) -> Result<LappInfo, Error> {
+    let info = try_invoke("terminate_lapp", serde_wasm_bindgen::to_value(&NameArgs { name })?).await?;
     Ok(serde_wasm_bindgen::from_value(info)?)
 }

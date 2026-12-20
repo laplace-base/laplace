@@ -1,0 +1,14 @@
+[package]
+name = "laplace-domain"
+version = "0.1.0"
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "The domain lib of the local-firs web-application platform"
+
+[dependencies]
+derive_more = { workspace = true, features = ["display", "deref", "as_ref"] }
+serde = { workspace = true }
+thiserror = { workspace = true }
+papaya = { workspace = true }

@@ -97,10 +97,24 @@ pub struct LappsSettings {
     /// Root of the default lapp data directories.
     pub data_root: PathBuf,
     pub allowed: Option<HashSet<String>>,
-    /// How long a call of a lapp backend may run before it is interrupted.
-    pub call_timeout_ms: u64,
     /// How much linear memory an instance of a lapp backend may take.
     pub memory_limit_mb: u64,
+    /// The worker threads of the runtime the lapp backends run on; the number of cores if not set.
+    pub runtime_threads: Option<usize>,
+    /// How long a request waits for the backend of its lapp to get to it.
+    pub queue_timeout_ms: u64,
+}
+
+/// The worker threads of the runtime of the lapps when `lapps.runtime_threads` is not set, by the
+/// number of cores: all of them, but on a mobile device a half and four at most, for the battery.
+pub const fn default_runtime_threads(cores: usize, mobile: bool) -> usize {
+    let threads = if mobile {
+        let half = cores.div_ceil(2);
+        if half < 4 { half } else { 4 }
+    } else {
+        cores
+    };
+    if threads == 0 { 1 } else { threads }
 }
 
 impl LappsSettings {
@@ -110,6 +124,22 @@ impl LappsSettings {
 
     pub fn user_config_path(&self, lapp_name: &str) -> PathBuf {
         self.config_root.join(format!("{lapp_name}.toml"))
+    }
+
+    /// Tells the setting that cannot be zero, if one is.
+    pub fn validate(&self) -> Result<(), String> {
+        let positive = [
+            (
+                "runtime_threads",
+                self.runtime_threads.is_none_or(|threads| threads > 0),
+            ),
+            ("queue_timeout_ms", self.queue_timeout_ms > 0),
+        ];
+
+        match positive.into_iter().find(|(_, positive)| !positive) {
+            Some((name, _)) => Err(format!("lapps.{name} must be greater than zero")),
+            None => Ok(()),
+        }
     }
 }
 
@@ -121,8 +151,9 @@ impl Default for LappsSettings {
             config_root: lapps.join("config"),
             data_root: lapps.join("data"),
             allowed: None,
-            call_timeout_ms: 10_000,
             memory_limit_mb: 256,
+            runtime_threads: None,
+            queue_timeout_ms: 10_000,
         }
     }
 }
@@ -151,6 +182,63 @@ impl LaplaceSettings {
                     .try_parsing(true),
             )
             .build()?;
-        config.try_deserialize()
+        let settings: Self = config.try_deserialize()?;
+        settings.lapps.validate().map_err(ConfigError::Message)?;
+        Ok(settings)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lapps_runtime_defaults() {
+        let settings = LappsSettings::default();
+        assert!(settings.validate().is_ok());
+    }
+
+    #[test]
+    fn runtime_threads_by_the_cores() {
+        assert_eq!(default_runtime_threads(8, false), 8);
+        assert_eq!(default_runtime_threads(0, false), 1);
+        for (cores, threads) in [(1, 1), (2, 1), (4, 2), (6, 3), (8, 4), (12, 4), (0, 1)] {
+            assert_eq!(default_runtime_threads(cores, true), threads, "{cores} cores");
+        }
+    }
+
+    #[test]
+    fn lapps_runtime_settings_are_not_zero() {
+        for zero in [
+            LappsSettings {
+                runtime_threads: Some(0),
+                ..Default::default()
+            },
+            LappsSettings {
+                queue_timeout_ms: 0,
+                ..Default::default()
+            },
+        ] {
+            assert!(zero.validate().is_err(), "{zero:?}");
+        }
+    }
+
+    #[cfg(feature = "io")]
+    #[test]
+    fn lapps_runtime_settings_are_read_from_the_config() {
+        use std::{env, fs, process};
+
+        let dir = env::temp_dir().join(format!("laplace-settings-{}-runtime", process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("Laplace.toml");
+
+        fs::write(&path, "[lapps]\nruntime_threads = 3\nqueue_timeout_ms = 2500\n").unwrap();
+        let lapps = LaplaceSettings::new(&path).unwrap().lapps;
+        assert_eq!((lapps.runtime_threads, lapps.queue_timeout_ms), (Some(3), 2500));
+
+        fs::write(&path, "[lapps]\nqueue_timeout_ms = 0\n").unwrap();
+        assert!(LaplaceSettings::new(&path).is_err());
+
+        fs::remove_dir_all(&dir).ok();
     }
 }

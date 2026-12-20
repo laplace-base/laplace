@@ -1,24 +1,26 @@
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard, TryLockError};
-use std::time::Duration;
+use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::time::{Duration, Instant};
 
 use anyhow::bail;
+use laplace_domain::lapp::name::LappName;
 use laplace_settings::laplace::LappsSettings;
 use laplace_settings::lapp::access::{BackPermission, FrontPermission};
-use laplace_settings::lapp::{LappInfo, LappManifestSettings, LappUserSettings};
+use laplace_settings::lapp::{BackState, LappInfo, LappManifestSettings, LappUserSettings};
 use wasmtime::component::{Component, ComponentExportIndex, Instance, Linker};
 use wasmtime::error::Context;
 use wasmtime::{Engine, Store, StoreLimitsBuilder};
 
 use crate::api::http::{Back, BackPre, Request, Response};
-use crate::database;
+use crate::database::{self, CallInterrupt};
 use crate::front::FrontSlot;
+use crate::lapps::actor::{BackHandle, BackStatus};
 pub use crate::lapps::error::{LappError, LappResult};
-use crate::lapps::manager::InstanceLimits;
 pub use crate::lapps::manager::LappsManager;
 use crate::outgoing::HttpAccess;
 use crate::wasi::{InstanceContext, WasiStates};
 
+pub mod actor;
 pub mod error;
 pub mod install;
 pub mod manager;
@@ -36,7 +38,7 @@ const FRONT_HANDLER_INTERFACE: &str = "laplace:lapp/front-handler@0.1.0";
 
 /// A lapp backend compiled and linked.
 #[derive(Clone)]
-struct Compiled {
+pub(crate) struct Compiled {
     pre: BackPre<WasiStates>,
     /// The `init` of the backend, if it exports one.
     init: Option<ComponentExportIndex>,
@@ -44,42 +46,108 @@ struct Compiled {
     on_message: Option<ComponentExportIndex>,
 }
 
-/// A registered lapp.
+/// A lapp of the registry: the lapp and the way to its backend, apart from each other. The actor
+/// of the backend has the lapp but not the entry, so that the senders of the handle are held only
+/// by those who hold the entry: with the last of them gone the queue closes and the actor ends.
+pub struct LappEntry {
+    lapp: Arc<Lapp>,
+    /// The way to the backend, for a lapp that has one.
+    back: Option<BackHandle>,
+}
+
+impl LappEntry {
+    pub(crate) fn new(lapp: Arc<Lapp>, back: Option<BackHandle>) -> Self {
+        Self { lapp, back }
+    }
+
+    pub fn lapp(&self) -> &Arc<Lapp> {
+        &self.lapp
+    }
+
+    pub fn name(&self) -> LappName {
+        self.lapp.name()
+    }
+
+    /// The way to the backend of the lapp.
+    pub(crate) fn back(&self) -> LappResult<&BackHandle> {
+        self.back.as_ref().ok_or_else(|| LappError::NoBackend(self.name()))
+    }
+
+    pub(crate) fn back_handle(&self) -> Option<&BackHandle> {
+        self.back.as_ref()
+    }
+
+    /// What the backend is doing, as its actor tells; stopped without a backend.
+    pub fn back_status(&self) -> BackStatus {
+        self.back.as_ref().map(BackHandle::status).unwrap_or_default()
+    }
+
+    /// Whether the backend has an instance, or is getting one.
+    pub fn is_running(&self) -> bool {
+        self.back_status().state != BackState::Stopped
+    }
+
+    /// Whether a stop of the backend waits for the calls before it.
+    pub fn is_stopping(&self) -> bool {
+        self.back_status().stopping
+    }
+
+    pub fn info(&self) -> LappInfo {
+        let user_settings = self.lapp.user_settings_read().clone();
+        let status = self.back_status();
+        LappInfo {
+            name: self.lapp.name.into(),
+            manifest_settings: self.lapp.manifest_settings.clone(),
+            has_backend: self.lapp.has_backend(),
+            is_running: status.state != BackState::Stopped,
+            back_state: status.state,
+            busy_ms: status.busy_since.map(|since| since.elapsed().as_millis() as u64),
+            is_stopping: status.stopping,
+            publisher_fingerprint: user_settings
+                .install
+                .as_ref()
+                .and_then(|install| laplace_lar::fingerprint_of_hex(install.publisher.as_deref()?)),
+            user_settings,
+        }
+    }
+}
+
+/// A registered lapp: what is shared of it by the registry and the actor of its backend.
 pub struct Lapp {
+    name: LappName,
+    /// What the author asks for.
     manifest_settings: LappManifestSettings,
     user_settings: RwLock<LappUserSettings>,
     user_config_path: PathBuf,
     back_path: Option<PathBuf>,
-    compiled: Mutex<Option<Compiled>>,
-    instance: Mutex<Option<LappState>>,
     /// The window subscribed to the messages of the backend; it outlives the instances.
     front: FrontSlot,
 }
 
 impl Lapp {
     pub fn new(
+        name: LappName,
         manifest_settings: LappManifestSettings,
         user_settings: LappUserSettings,
         user_config_path: PathBuf,
         back_path: Option<PathBuf>,
     ) -> Self {
         Self {
+            name,
             manifest_settings,
             user_settings: RwLock::new(user_settings),
             user_config_path,
             back_path,
-            compiled: Mutex::new(None),
-            instance: Mutex::new(None),
             front: FrontSlot::default(),
         }
     }
 
-    pub fn read(settings: &LappsSettings, name: &str, lapp_dir: &Path) -> LappResult<Self> {
-        let path = settings.manifest_path(name);
+    pub fn read(settings: &LappsSettings, name: LappName, lapp_dir: &Path) -> LappResult<Self> {
+        let path = settings.manifest_path(name.as_str());
         let manifest_settings =
-            LappManifestSettings::load(name, &path).map_err(|error| LappError::Manifest { path, error })?;
+            LappManifestSettings::load(&path).map_err(|error| LappError::Manifest { path, error })?;
 
-        let path = settings.user_config_path(name);
+        let path = settings.user_config_path(name.as_str());
         match LappUserSettings::load(&path, &manifest_settings) {
             Ok(user_settings) => {
                 // The record is the truth about the lapp installed; the manifest can be edited.
@@ -95,6 +163,7 @@ impl Lapp {
 
                 let back_path = LappState::back_path(lapp_dir);
                 Ok(Self::new(
+                    name,
                     manifest_settings,
                     user_settings,
                     path,
@@ -105,12 +174,16 @@ impl Lapp {
         }
     }
 
+    pub fn name(&self) -> LappName {
+        self.name
+    }
+
     /// The title of the lapp window: the user's one, else the manifest one, else the lapp name.
-    pub fn title(&self, name: &str) -> String {
+    pub fn title(&self) -> String {
         [self.user_settings_read().title(), self.manifest_settings.title()]
             .into_iter()
             .find(|title| !title.is_empty())
-            .unwrap_or(name)
+            .unwrap_or(self.name.as_str())
             .to_owned()
     }
 
@@ -126,40 +199,33 @@ impl Lapp {
         self.back_path.is_some()
     }
 
-    /// Does not wait for a call in progress: a busy instance is running.
-    pub fn is_running(&self) -> bool {
-        match self.instance.try_lock() {
-            Ok(instance) => instance.is_some(),
-            Err(TryLockError::Poisoned(err)) => err.into_inner().is_some(),
-            Err(TryLockError::WouldBlock) => true,
-        }
-    }
-
-    pub fn info(&self, name: &str) -> LappInfo {
-        let user_settings = self.user_settings_read().clone();
-        LappInfo {
-            name: name.into(),
-            manifest_settings: self.manifest_settings.clone(),
-            has_backend: self.back_path.is_some(),
-            is_running: self.is_running(),
-            publisher_fingerprint: user_settings
-                .install
-                .as_ref()
-                .and_then(|install| laplace_lar::fingerprint_of_hex(install.publisher.as_deref()?)),
-            user_settings,
-        }
-    }
-
     /// The `Content-Security-Policy` of the window of the lapp, by its current effective permissions.
-    pub fn csp(&self, name: &str) -> String {
+    pub fn csp(&self) -> String {
         let user_settings = self.user_settings_read();
         let permissions = user_settings.effective_permissions(&self.manifest_settings);
         let hosts = user_settings.effective_http_hosts(&self.manifest_settings);
-        crate::csp::policy(name, &permissions, &hosts.front)
+        crate::csp::policy(self.name().as_str(), &permissions, &hosts.front)
+    }
+
+    /// The deadline of a call of the backend, if the user has set one.
+    pub(crate) fn call_timeout(&self) -> Option<Duration> {
+        self.user_settings_read()
+            .application
+            .call_timeout_ms
+            .map(Duration::from_millis)
+    }
+
+    pub(crate) fn back_path(&self) -> Option<&Path> {
+        self.back_path.as_deref()
     }
 
     /// What a new instance of the backend is given, by the current user settings.
-    fn instance_context(&self, name: &str, data_root: &Path) -> anyhow::Result<InstanceContext> {
+    pub(crate) fn instance_context(
+        &self,
+        data_root: &Path,
+        interrupt: Arc<CallInterrupt>,
+    ) -> anyhow::Result<InstanceContext> {
+        let name = self.name();
         let user_settings = self.user_settings_read();
         let data_dir = user_settings.data_dir(data_root, name);
         let database_path = database::database_path(&data_dir, self.manifest_settings.database().path())?;
@@ -185,17 +251,18 @@ impl Lapp {
             http,
             front: self.front.clone(),
             invoke_back,
+            interrupt,
         })
     }
 
     /// The version the lapp last ran with, if it is known and not the one of the manifest.
-    fn previous_version(&self) -> Option<String> {
+    pub(crate) fn previous_version(&self) -> Option<String> {
         let version = &self.user_settings_read().application.app.version;
         (!version.is_empty() && *version != self.manifest_settings.application.version).then(|| version.clone())
     }
 
     /// Remembers in the user settings that the lapp has run with the version of its manifest.
-    fn remember_version(&self) {
+    pub(crate) fn remember_version(&self) {
         let version = &self.manifest_settings.application.version;
         if self.user_settings_read().application.app.version == *version {
             return;
@@ -207,7 +274,7 @@ impl Lapp {
         if let Err(err) = user_settings.save(&self.user_config_path) {
             log::warn!(
                 "Failed to save the version of lapp '{}' to '{}': {err}",
-                self.manifest_settings.lapp_name,
+                self.name,
                 self.user_config_path.display()
             );
         }
@@ -225,7 +292,7 @@ impl Lapp {
         if let Err(err) = user_settings.save(&self.user_config_path) {
             log::warn!(
                 "Failed to save the decisions of lapp '{}' to '{}': {err}",
-                self.manifest_settings.lapp_name,
+                self.name,
                 self.user_config_path.display()
             );
         }
@@ -233,20 +300,21 @@ impl Lapp {
     }
 
     fn is_startup_active(&self) -> bool {
-        self.manifest_settings
-            .is_lapp_startup_active(&self.user_settings_read())
+        let user_settings = self.user_settings_read();
+        user_settings.autoload() && user_settings.enabled()
     }
 
     // Whether the frontend of the lapp may call its backend.
-    fn check_invoke_back(&self, name: &str) -> LappResult<()> {
+    fn check_invoke_back(&self) -> LappResult<()> {
+        let name = self.name;
         let user_settings = self.user_settings_read();
 
         if !user_settings.enabled() {
-            return Err(LappError::NotEnabled(name.into()));
+            return Err(LappError::NotEnabled(name));
         }
 
         if !self.has_backend() {
-            return Err(LappError::NoBackend(name.into()));
+            return Err(LappError::NoBackend(name));
         }
 
         if !user_settings
@@ -255,55 +323,38 @@ impl Lapp {
             .contains(&FrontPermission::InvokeBack)
         {
             return Err(LappError::PermissionDenied {
-                name: name.into(),
+                name,
                 permission: FrontPermission::InvokeBack.into(),
             });
         }
         Ok(())
     }
+}
 
-    /// The compiled backend, compiled from `back_path` on the first call; a failure is not kept.
-    fn compiled(
-        &self,
-        engine: &Engine,
-        linker: &Linker<WasiStates>,
-        back_path: &Path,
-    ) -> anyhow::Result<MutexGuard<'_, Option<Compiled>>> {
-        let mut compiled = self.compiled.lock().unwrap_or_else(PoisonError::into_inner);
-
-        if compiled.is_none() {
-            let component = Component::from_file(engine, back_path)
-                .with_context(|| format!("Component file '{}' not found", back_path.display()))?;
-            if component.get_export_index(None, HANDLER_INTERFACE).is_none() {
-                bail!("The backend is built for another contract: it does not export '{HANDLER_INTERFACE}'");
-            }
-
-            let export = |interface, function| {
-                component
-                    .get_export_index(None, interface)
-                    .and_then(|interface| component.get_export_index(Some(&interface), function))
-            };
-
-            let init = export(LIFECYCLE_INTERFACE, "init");
-            let on_message = export(FRONT_HANDLER_INTERFACE, "on-message");
-            let pre = BackPre::new(linker.instantiate_pre(&component)?).context("Failed to link the back world")?;
-
-            *compiled = Some(Compiled { pre, init, on_message });
-        }
-
-        Ok(compiled)
+/// Compiles and links the backend `back_path`.
+pub(crate) fn compile(engine: &Engine, linker: &Linker<WasiStates>, back_path: &Path) -> anyhow::Result<Compiled> {
+    let component = Component::from_file(engine, back_path)
+        .with_context(|| format!("Component file '{}' not found", back_path.display()))?;
+    if component.get_export_index(None, HANDLER_INTERFACE).is_none() {
+        bail!("The backend is built for another contract: it does not export '{HANDLER_INTERFACE}'");
     }
 
-    // A poisoned lock only means that a call has panicked while holding it, which must not make
-    // the lapp unreachable for good: its instance reports by itself whether it is still usable.
-    fn lock_instance(&self) -> MutexGuard<'_, Option<LappState>> {
-        self.instance.lock().unwrap_or_else(PoisonError::into_inner)
-    }
+    let export = |interface, function| {
+        component
+            .get_export_index(None, interface)
+            .and_then(|interface| component.get_export_index(Some(&interface), function))
+    };
+
+    let init = export(LIFECYCLE_INTERFACE, "init");
+    let on_message = export(FRONT_HANDLER_INTERFACE, "on-message");
+    let pre = BackPre::new(linker.instantiate_pre(&component)?).context("Failed to link the back world")?;
+
+    Ok(Compiled { pre, init, on_message })
 }
 
 #[allow(dead_code)]
 pub struct LappState {
-    name: String,
+    name: LappName,
     store: Store<WasiStates>,
     instance: Instance,
     back_instance: Back,
@@ -317,24 +368,26 @@ impl LappState {
     }
 
     /// A new instance of the compiled backend `pre`; the lapp settings are not its concern.
-    fn new(
+    pub(crate) async fn new(
         engine: &Engine,
-        name: String,
-        pre: &BackPre<WasiStates>,
+        name: LappName,
+        compiled: &Compiled,
         context: InstanceContext,
-        limits: &InstanceLimits,
+        memory_limit_bytes: usize,
     ) -> anyhow::Result<Self> {
-        let mut states = WasiStates::new(&name, context)?;
-        states.limits = StoreLimitsBuilder::new().memory_size(limits.memory_limit_bytes).build();
+        let mut states = WasiStates::new(name, context)?;
+        states.limits = StoreLimitsBuilder::new().memory_size(memory_limit_bytes).build();
 
         let mut store = Store::new(engine, states);
         store.limiter(|states| &mut states.limits);
-        store.set_epoch_deadline(limits.deadline_ticks());
-        store.data().deadline.set(limits.call_deadline());
+        // Running code gives way at every tick of the epoch, which is where its call is dropped.
+        store.epoch_deadline_async_yield_and_update(1);
 
-        let instance = pre
+        let instance = compiled
+            .pre
             .instance_pre()
-            .instantiate(&mut store)
+            .instantiate_async(&mut store)
+            .await
             .context("Failed to instantiate the component")?;
         let back_instance = Back::new(&mut store, &instance).context("Failed to instantiate the back world")?;
 
@@ -343,59 +396,87 @@ impl LappState {
             store,
             instance,
             back_instance,
-            on_message: None,
+            on_message: compiled.on_message,
         })
     }
 
-    /// Calls the `on-message` export `on_message` with a message of the frontend.
-    fn on_message(
-        &mut self,
-        on_message: ComponentExportIndex,
-        message: &[u8],
-        limits: &InstanceLimits,
-    ) -> wasmtime::Result<()> {
-        self.start_call(limits);
+    /// Calls the `on-message` export with a message of the frontend.
+    pub(crate) async fn on_message(&mut self, message: &[u8], deadline: Option<Instant>) -> wasmtime::Result<()> {
+        let Some(on_message) = self.on_message else {
+            return Err(wasmtime::Error::msg("The backend exports no on-message function"));
+        };
+        self.start_call(deadline);
         let on_message = self
             .instance
             .get_typed_func::<(&[u8],), ()>(&mut self.store, on_message)
             .context("Failed to get the on-message function")?;
-        let result = on_message.call(&mut self.store, (message,));
+        let result = on_message.call_async(&mut self.store, (message,)).await;
         self.store.data().flush_output();
         result
     }
 
     /// Calls the `init` export `init`: a trap is the outer error, a refusal of the backend the inner one.
-    fn init(
+    pub(crate) async fn init(
         &mut self,
         init: ComponentExportIndex,
         previous_version: Option<&str>,
-        limits: &InstanceLimits,
+        deadline: Option<Instant>,
     ) -> wasmtime::Result<Result<(), String>> {
-        self.start_call(limits);
+        self.start_call(deadline);
         let init = self
             .instance
             .get_typed_func::<(Option<&str>,), (Result<(), String>,)>(&mut self.store, init)
             .context("Failed to get the init function")?;
-        let result = init.call(&mut self.store, (previous_version,));
+        let result = init.call_async(&mut self.store, (previous_version,)).await;
         self.store.data().flush_output();
         Ok(result?.0)
     }
 
-    /// The deadlines of a call: the epoch one of the backend code, and that of its database
-    /// statements, which the epoch does not interrupt.
-    fn start_call(&mut self, limits: &InstanceLimits) {
-        self.store.set_epoch_deadline(limits.deadline_ticks());
-        self.store.data().deadline.set(limits.call_deadline());
+    /// A call starts with a whole tick before it gives way, and with the deadline of its database
+    /// statements, which dropping the call does not interrupt.
+    fn start_call(&mut self, deadline: Option<Instant>) {
+        self.store.set_epoch_deadline(1);
+        self.store.data().interrupt.set_deadline(deadline);
     }
 
-    fn http_handle(&mut self, request: &Request, limits: &InstanceLimits) -> wasmtime::Result<Response> {
-        self.start_call(limits);
+    pub(crate) async fn http_handle(
+        &mut self,
+        request: &Request,
+        deadline: Option<Instant>,
+    ) -> wasmtime::Result<Response> {
+        self.start_call(deadline);
         let response = self
             .back_instance
             .laplace_lapp_handler()
             .call_handle(&mut self.store, request)
+            .await
             .context("Failed to call http::handle function");
         self.store.data().flush_output();
         response
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use laplace_domain::lapp::name::LappName;
+    use laplace_settings::lapp::LappUserSettings;
+
+    use crate::Lapp;
+
+    #[test]
+    fn startup_active() {
+        let mut user_settings = LappUserSettings::default();
+        user_settings.set_autoload(true);
+        let lapp = Lapp::new(
+            LappName::new("test").unwrap(),
+            Default::default(),
+            user_settings,
+            Default::default(),
+            Default::default(),
+        );
+        assert!(lapp.is_startup_active());
+
+        lapp.user_settings.write().unwrap().set_autoload(false);
+        assert!(!lapp.is_startup_active());
     }
 }

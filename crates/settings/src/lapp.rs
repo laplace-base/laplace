@@ -1,7 +1,10 @@
 use std::path::{Path, PathBuf};
 
+use laplace_domain::lapp::name::LappName;
+use laplace_domain::lapp::name::owned::LappNameOwned;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_with::skip_serializing_none;
+use strum::FromRepr;
 
 use crate::lapp::access::{BackPermission, FrontPermission, Permission};
 use crate::lapp::network::Network;
@@ -16,37 +19,6 @@ pub mod update;
 
 /// File name of the lapp manifest in the lapp directory.
 pub const MANIFEST_FILE_NAME: &str = "manifest.toml";
-
-/// Name of the launcher, the lapp of the platform itself.
-pub const MAIN_NAME: &str = "laplace";
-
-pub fn is_main(name: &str) -> bool {
-    name == MAIN_NAME
-}
-
-/// Name of the frontend assets shared by every window, `<frontend_assets_root>/vendor/`.
-pub const VENDOR_NAME: &str = "vendor";
-
-/// Whether `name` belongs to the platform and cannot name a lapp.
-pub fn is_reserved(name: &str) -> bool {
-    is_main(name) || name == VENDOR_NAME
-}
-
-/// The longest lapp name: the longest DNS label.
-pub const MAX_NAME_LEN: usize = 63;
-
-/// Whether `name` can name a lapp: it is a directory and file name, a window label and a host name,
-/// so it is a DNS label of `a-z`, `0-9` and `-`, at most [`MAX_NAME_LEN`] long, with no `-` at either
-/// end.
-pub fn is_valid_name(name: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= MAX_NAME_LEN
-        && !name.starts_with('-')
-        && !name.ends_with('-')
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-}
 
 #[derive(Debug, Default, Clone, Deserialize, Serialize)]
 #[serde(default)]
@@ -82,6 +54,8 @@ pub struct ApplicationUserSettings {
     /// the installation if the user says so.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub clean_web_data: bool,
+    /// How long a call of the backend may run before it is interrupted; no limit if not set.
+    pub call_timeout_ms: Option<u64>,
 }
 
 impl Default for ApplicationUserSettings {
@@ -93,6 +67,7 @@ impl Default for ApplicationUserSettings {
             access_token: None,
             data_dir: None,
             clean_web_data: false,
+            call_timeout_ms: None,
         }
     }
 }
@@ -840,9 +815,11 @@ impl LappSettings {
             }
 
             if let Some(target) = &requests.target
-                && !is_valid_name(target)
+                && let Err(err) = LappName::validate(target)
             {
-                return Err(format!("the lapp request target '{target}' is not a lapp name"));
+                return Err(format!(
+                    "the lapp request target '{target}' is not a valid lapp name: {err}"
+                ));
             }
 
             // One lapp of the manifest is one lapp on this device.
@@ -871,8 +848,6 @@ impl LappSettings {
 #[derive(Debug, Default, Clone, Deserialize, Serialize)]
 #[serde(default)]
 pub struct LappManifestSettings {
-    #[serde(default)]
-    pub lapp_name: String,
     pub application: ApplicationSettings,
     pub required: LappSettings,
     pub database: Option<DatabaseSettings>,
@@ -880,17 +855,8 @@ pub struct LappManifestSettings {
 
 impl LappManifestSettings {
     #[inline]
-    pub fn name(&self) -> &str {
-        &self.lapp_name
-    }
-
-    #[inline]
     pub fn title(&self) -> &str {
         &self.application.title
-    }
-
-    pub fn is_lapp_startup_active(&self, user: &LappUserSettings) -> bool {
-        !is_main(self.name()) && user.autoload() && user.enabled()
     }
 
     pub fn database(&self) -> &DatabaseSettings {
@@ -935,15 +901,15 @@ impl LappUserSettings {
         settings
     }
 
-    pub fn data_dir(&self, data_root: impl AsRef<Path>, lapp_name: &str) -> PathBuf {
+    pub fn data_dir(&self, data_root: impl AsRef<Path>, lapp_name: impl AsRef<str>) -> PathBuf {
         let Some(data_dir) = &self.application.data_dir else {
-            return data_root.as_ref().join(lapp_name);
+            return data_root.as_ref().join(lapp_name.as_ref());
         };
 
         if data_dir.is_absolute() {
             data_dir.clone()
         } else {
-            data_root.as_ref().join(lapp_name).join(data_dir)
+            data_root.as_ref().join(lapp_name.as_ref()).join(data_dir)
         }
     }
 
@@ -1022,6 +988,16 @@ impl LappUserSettings {
                 self.application.clean_web_data = clean_web_data;
             } else {
                 query.clean_web_data = None;
+            }
+        }
+
+        // Zero is no limit.
+        if let Some(call_timeout_ms) = query.call_timeout_ms {
+            let call_timeout_ms = Some(call_timeout_ms).filter(|timeout| *timeout > 0);
+            if self.application.call_timeout_ms != call_timeout_ms {
+                self.application.call_timeout_ms = call_timeout_ms;
+            } else {
+                query.call_timeout_ms = None;
             }
         }
 
@@ -1318,16 +1294,49 @@ impl LappUserSettings {
     }
 }
 
+/// What the backend of a lapp is doing.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, FromRepr)]
+#[serde(rename_all = "snake_case")]
+#[repr(u8)]
+pub enum BackState {
+    #[default]
+    Stopped,
+
+    Starting,
+
+    /// Started and waiting for a request.
+    Running,
+
+    /// In a call.
+    Busy,
+}
+
 /// What the launcher shows of a registered lapp.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct LappInfo {
-    pub name: String,
+    pub name: LappNameOwned,
+
     pub manifest_settings: LappManifestSettings,
+
     pub user_settings: LappUserSettings,
+
     /// Whether the lapp has a backend: without one it is a frontend only, never running.
     #[serde(default)]
     pub has_backend: bool,
+
     pub is_running: bool,
+
+    #[serde(default)]
+    pub back_state: BackState,
+
+    /// How long the call in progress has been running.
+    #[serde(default)]
+    pub busy_ms: Option<u64>,
+
+    /// Whether a stop of the backend waits for the calls before it.
+    #[serde(default)]
+    pub is_stopping: bool,
+
     /// The fingerprint of the key of the publisher, for show; none for an unsigned lapp.
     #[serde(default)]
     pub publisher_fingerprint: Option<String>,
@@ -1367,7 +1376,6 @@ mod tests {
 
     fn lapp_settings(front: &[FrontPermission], back: &[BackPermission]) -> LappManifestSettings {
         LappManifestSettings {
-            lapp_name: "test".into(),
             application: ApplicationSettings {
                 title: "Test".into(),
                 description: Some("A test lapp".into()),
@@ -1584,26 +1592,6 @@ mod tests {
             EffectiveHosts::resolve(&requested, false, &default, &HttpHosts::All),
             EffectiveHosts::List(vec![effective_net("lan", Some(&[80, 8080]), methods(&[Get, Post]))])
         );
-    }
-
-    #[test]
-    fn lapp_names_are_dns_labels() {
-        for valid in ["echo", "todo-list", "a", "x1-2", &"a".repeat(MAX_NAME_LEN)] {
-            assert!(is_valid_name(valid), "{valid}");
-        }
-        for invalid in [
-            "",
-            "-todo",
-            "todo-",
-            "-",
-            "Todo",
-            "to_do",
-            "to.do",
-            "тудý",
-            &"a".repeat(MAX_NAME_LEN + 1),
-        ] {
-            assert!(!is_valid_name(invalid), "{invalid}");
-        }
     }
 
     #[test]
@@ -1910,6 +1898,22 @@ mod tests {
     }
 
     #[test]
+    fn call_timeout_is_set_and_unset_by_zero() {
+        let manifest = lapp_settings(&[], &[]);
+        let mut user = LappUserSettings::new(&manifest);
+
+        let set = UpdateQuery::new("test").call_timeout_ms(500);
+        assert_eq!(user.apply(set.clone(), &manifest), set);
+        assert_eq!(user.application.call_timeout_ms, Some(500));
+        assert!(!user.apply(set, &manifest).is_applied());
+
+        let unset = UpdateQuery::new("test").call_timeout_ms(0);
+        assert!(user.apply(unset.clone(), &manifest).is_applied());
+        assert_eq!(user.application.call_timeout_ms, None);
+        assert!(!user.apply(unset, &manifest).is_applied());
+    }
+
+    #[test]
     fn apply_update() {
         let manifest = lapp_settings(&[FrontPermission::InvokeBack], &[BackPermission::Database]);
         let mut user = LappUserSettings::new(&manifest);
@@ -1970,19 +1974,5 @@ mod tests {
             user.data_dir(data_root, "notes"),
             Path::new("/lapps/data/notes/archive")
         );
-    }
-
-    #[test]
-    fn startup_active() {
-        let mut user = LappUserSettings::default();
-        user.set_autoload(true);
-        assert!(lapp_settings(&[], &[]).is_lapp_startup_active(&user));
-
-        let mut launcher = lapp_settings(&[], &[]);
-        launcher.lapp_name = MAIN_NAME.into();
-        assert!(!launcher.is_lapp_startup_active(&user));
-
-        user.set_enabled(false);
-        assert!(!lapp_settings(&[], &[]).is_lapp_startup_active(&user));
     }
 }

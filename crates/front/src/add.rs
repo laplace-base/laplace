@@ -30,7 +30,7 @@ use wingy_hypertext::htmx::HtmxSetters;
 use wingy_hypertext::layout::dialog::{Dialog, DialogBody, DialogHeader};
 use wingy_hypertext::variant::Variant::*;
 
-use crate::{api, settings};
+use crate::{api, lapps, settings};
 
 /// The dialog; `data-dialog="open add-lapp"` on an element opens it.
 pub const DIALOG_ID: &str = "add-lapp";
@@ -90,7 +90,23 @@ pub async fn route(path: &str, params: &HashMap<String, String>) -> Option<Strin
                 _ => InstallAction::New(name.clone()),
             };
 
-            match api::install_lar(&param("digest"), &action, params.contains_key("clean_web_data")).await {
+            if let InstallAction::Update(name) = &action {
+                lapps::terminate_if_asked(name, params).await;
+            }
+            let installed = api::install_lar(&param("digest"), &action, params.contains_key("clean_web_data")).await;
+
+            match installed {
+                // Nothing is updated while the backend is busy with a call: the host keeps the
+                // archive, and the dialog asks what to do and installs again.
+                Err(_) if matches!(&action, InstallAction::Update(name) if lapps::is_stopping(name).await) => {
+                    let vals = ["digest", "action", "name", "clean_web_data"]
+                        .into_iter()
+                        .filter_map(|key| Some((key.to_owned(), params.get(key)?.as_str().into())))
+                        .collect();
+                    lapps::stopping_prompt(&name, path, &vals, RESULT_SELECTOR, "innerHTML")
+                        .render()
+                        .into_inner()
+                },
                 Ok(lapp) => {
                     refresh_lapps();
                     let message = match action {
@@ -278,7 +294,8 @@ fn inspection_view(inspection: &LarInspection) -> impl Renderable + '_ {
             // The button is at the right edge, as the update ones. The input has its label above it,
             // so the button is aligned with the bottom of the row — with the field itself.
             <div class=(SPLIT, " ", GAP_S, " wa-align-items-end")>
-                <Input name="name" value=(inspection.new_name.as_str()) label=(t!("add.name")) required=true />
+                @let name = inspection.new_name.as_ref().map(|name| name.as_str()).unwrap_or("");
+                <Input name="name" value=name label=(t!("add.name")) required=true />
                 <Button appearance=Outlined>(t!("add.install_new"))</Button>
             </div>
             // What a window has left at the origin of the name goes to the new lapp, unless it is

@@ -1,7 +1,9 @@
 use std::fs;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use anyhow::{Context as _, anyhow};
+use laplace_domain::lapp::name::LappName;
 use laplace_settings::lapp::access::BackPermission;
 use log::Level;
 use wasmtime::StoreLimits;
@@ -12,7 +14,7 @@ use wasmtime_wasi_http::{WasiHttpCtx, WasiHttpCtxView, WasiHttpView};
 use self::output::LogOutput;
 use crate::api::http::laplace::lapp::database::{Host as DatabaseHost, Row, Value};
 use crate::api::http::laplace::lapp::front::Host as FrontHost;
-use crate::database::{self, CallDeadline, Database};
+use crate::database::{self, CallInterrupt, Database};
 use crate::front::FrontSlot;
 use crate::outgoing::{HttpAccess, HttpHooks};
 
@@ -34,6 +36,8 @@ pub struct InstanceContext {
     pub front: FrontSlot,
     /// Whether the frontend and the backend may talk: the `invoke_back` permission of the front.
     pub invoke_back: bool,
+    /// What interrupts the database statements of the backend.
+    pub interrupt: Arc<CallInterrupt>,
 }
 
 impl InstanceContext {
@@ -61,12 +65,12 @@ pub struct WasiStates {
     invoke_back: bool,
     http_ctx: WasiHttpCtx,
     http_hooks: HttpHooks,
-    pub deadline: CallDeadline,
+    pub interrupt: Arc<CallInterrupt>,
     pub limits: StoreLimits,
 }
 
 impl WasiStates {
-    pub fn new(lapp_name: &str, context: InstanceContext) -> anyhow::Result<Self> {
+    pub fn new(lapp_name: LappName, context: InstanceContext) -> anyhow::Result<Self> {
         // The stdout and stderr of the backend go into the host log.
         let stdout = LogOutput::new(lapp_name, Level::Info);
         let stderr = LogOutput::new(lapp_name, Level::Warn);
@@ -85,7 +89,6 @@ impl WasiStates {
                 .map_err(|err| anyhow!("Failed to open the data directory '{}': {err:#}", data_dir.display()))?;
         }
         let ctx = builder.build();
-        let deadline = CallDeadline::default();
 
         Ok(Self {
             table: ResourceTable::new(),
@@ -93,12 +96,12 @@ impl WasiStates {
             stdout,
             stderr,
             permissions: context.permissions,
-            database: Database::new(context.database_path, deadline.clone()),
+            database: Database::new(context.database_path, context.interrupt.clone()),
             front: context.front,
             invoke_back: context.invoke_back,
             http_ctx: WasiHttpCtx::new(),
             http_hooks: HttpHooks::new(context.http),
-            deadline,
+            interrupt: context.interrupt,
             limits: StoreLimits::default(),
         })
     }

@@ -23,7 +23,7 @@ use wingy_hypertext_web::layout::dialog::{close_dialog, open_dialog};
 
 use crate::add::refresh_lapps;
 use crate::api;
-use crate::lapps::{ERRORS_ID, error_callout};
+use crate::lapps::{ERRORS_ID, error_callout, is_stopping, stopping_prompt, terminate_if_asked};
 
 const DIALOG_ID: &str = "remove-lapp";
 const BODY_ID: &str = "remove-lapp-body";
@@ -78,12 +78,28 @@ pub async fn route(path: &str, params: &HashMap<String, String>) -> Option<Strin
     }
 
     let name = path.strip_prefix("/remove/")?;
+    terminate_if_asked(name, params).await;
     let result = api::remove_lapp(
         name,
         params.contains_key("remove_data"),
         params.contains_key("clean_web_data"),
     )
     .await;
+
+    // Nothing is removed while the backend is busy with a call: the dialog asks what to do, and
+    // removes again with the same marks.
+    if result.is_err() && is_stopping(name).await {
+        let vals = ["remove_data", "clean_web_data"]
+            .into_iter()
+            .filter(|mark| params.contains_key(*mark))
+            .map(|mark| (mark.to_owned(), "true".into()))
+            .collect();
+        return Some(
+            stopping_prompt(name, path, &vals, BODY_SELECTOR, "innerHTML")
+                .render()
+                .into_inner(),
+        );
+    }
 
     if let Some(dialog) = dialog() {
         close_dialog(dialog.clone(), dialog);
