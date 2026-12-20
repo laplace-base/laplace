@@ -521,18 +521,24 @@ async fn calls_of_a_lapp_go_one_by_one_and_of_different_lapps_together() {
             started.elapsed()
         );
 
-        // A lapp that computes without an end does not hold up another, on one thread either.
+        // A lapp that computes holds a thread of the runtime until it is done or terminated: with
+        // a thread to spare another lapp answers meanwhile, on the only thread it waits.
         let started = Instant::now();
         let (looping, echo) = tokio::join!(request(&state, "probe", "loop"), async {
             pause(50).await;
-            let echo = get(&state, "echo").await;
+            let echo = tokio::time::timeout(Duration::from_millis(500), get(&state, "echo")).await;
             let answered = started.elapsed();
             state.lapps.terminate_lapp("probe").await.unwrap();
             (echo, answered)
         });
         assert!(is_terminated(&looping), "{looping:?}");
-        assert_eq!(echo.0.unwrap(), "Echo :////api/hello");
+        match (threads, echo.0) {
+            (1, echo) => assert!(echo.is_err(), "{echo:?}"),
+            (_, echo) => assert_eq!(echo.unwrap().unwrap(), "Echo :////api/hello"),
+        }
         assert!(echo.1 < Duration::from_secs(1), "{threads} threads: {:?}", echo.1);
+        // The thread is free again.
+        assert_eq!(get(&state, "echo").await.unwrap(), "Echo :////api/hello");
     }
 }
 
@@ -2533,22 +2539,17 @@ mod measure {
 
     #[tokio::test]
     #[ignore]
-    async fn measure_yield() {
+    async fn measure_compute() {
         const STEPS: u64 = 3_000_000_000;
 
-        for yield_interval_ms in [10, 100, 10, 100] {
-            let fixture = Fixture::new("measure-yield")
-                .lapp_with_back("probe", MANIFEST, Some("probe"), None)
-                .with(|settings| settings.yield_interval_ms = yield_interval_ms);
+        for _ in 0..2 {
+            let fixture = Fixture::new("measure-compute").lapp_with_back("probe", MANIFEST, Some("probe"), None);
             let state = fixture.state();
             assert!(request(&state, "probe", "ok").await.is_ok());
 
             let started = Instant::now();
             request(&state, "probe", &format!("compute?n={STEPS}")).await.unwrap();
-            println!(
-                "yield every {yield_interval_ms} ms: {STEPS} steps in {:?}",
-                started.elapsed()
-            );
+            println!("{STEPS} steps in {:?}", started.elapsed());
         }
     }
 }

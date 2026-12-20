@@ -101,14 +101,9 @@ pub struct LappsSettings {
     pub memory_limit_mb: u64,
     /// The worker threads of the runtime the lapp backends run on; the number of cores if not set.
     pub runtime_threads: Option<usize>,
-    /// How often the running code of a lapp backend gives way to the others and to its interruption.
-    pub yield_interval_ms: u64,
     /// How long a request waits for the backend of its lapp to get to it.
     pub queue_timeout_ms: u64,
 }
-
-/// The default of `lapps.yield_interval_ms`. Rarer on a mobile device: every tick wakes a core up.
-pub const EPOCH_TICK_MS: u64 = if cfg!(target_os = "android") { 100 } else { 10 };
 
 /// The worker threads of the runtime of the lapps when `lapps.runtime_threads` is not set, by the
 /// number of cores: all of them, but on a mobile device a half and four at most, for the battery.
@@ -138,7 +133,6 @@ impl LappsSettings {
                 "runtime_threads",
                 self.runtime_threads.is_none_or(|threads| threads > 0),
             ),
-            ("yield_interval_ms", self.yield_interval_ms > 0),
             ("queue_timeout_ms", self.queue_timeout_ms > 0),
         ];
 
@@ -159,7 +153,6 @@ impl Default for LappsSettings {
             allowed: None,
             memory_limit_mb: 256,
             runtime_threads: None,
-            yield_interval_ms: EPOCH_TICK_MS,
             queue_timeout_ms: 10_000,
         }
     }
@@ -222,10 +215,6 @@ mod tests {
                 ..Default::default()
             },
             LappsSettings {
-                yield_interval_ms: 0,
-                ..Default::default()
-            },
-            LappsSettings {
                 queue_timeout_ms: 0,
                 ..Default::default()
             },
@@ -243,18 +232,11 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("Laplace.toml");
 
-        fs::write(
-            &path,
-            "[lapps]\nruntime_threads = 3\nyield_interval_ms = 100\nqueue_timeout_ms = 2500\n",
-        )
-        .unwrap();
+        fs::write(&path, "[lapps]\nruntime_threads = 3\nqueue_timeout_ms = 2500\n").unwrap();
         let lapps = LaplaceSettings::new(&path).unwrap().lapps;
-        assert_eq!(
-            (lapps.runtime_threads, lapps.yield_interval_ms, lapps.queue_timeout_ms),
-            (Some(3), 100, 2500)
-        );
+        assert_eq!((lapps.runtime_threads, lapps.queue_timeout_ms), (Some(3), 2500));
 
-        fs::write(&path, "[lapps]\nyield_interval_ms = 0\n").unwrap();
+        fs::write(&path, "[lapps]\nqueue_timeout_ms = 0\n").unwrap();
         assert!(LaplaceSettings::new(&path).is_err());
 
         fs::remove_dir_all(&dir).ok();

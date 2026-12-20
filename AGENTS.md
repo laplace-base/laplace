@@ -122,14 +122,16 @@ cost of a request and of the epoch yield for a release build.
 - wasmtime is used **asynchronously** (`add_to_linker_async`, `call_async`). Never call a backend
   with the synchronous API from asynchronous code: the synchronous WASI goes through
   `wasmtime_wasi::runtime::in_tokio`, which panics inside a runtime task. A call is interrupted by
-  dropping its future; running code gives way at every epoch tick (`lapps.yield_interval_ms`), a
-  SQLite statement is interrupted by its progress handler (`database::CallInterrupt`).
+  dropping its future; running code gives way to the actor only when the epoch of the engine
+  advances, a SQLite statement is interrupted by its progress handler (`database::CallInterrupt`).
 - A call has **no deadline** unless the user gives the lapp one (`application.call_timeout_ms` of
   its decisions). A request waits in the queue for `lapps.queue_timeout_ms` at most (`LappError::Busy`);
   the start of the backend does not count.
-- The epoch advances only while some backend works (`actor::EpochTicker`, a thread of its own).
-  Whatever runs backend code must hold `EpochTicker::work()` for that time — `interruptible` does —
-  or that code never gives way and cannot be terminated.
+- There is **no epoch ticker**. The epoch is advanced by `BackHandle::terminate` (after its signal
+  is sent, never before) and, at the deadline the actor publishes in `BackStatus::deadline`, by
+  whoever waits for the answer (`BackHandle::keep_deadlines`). So backends that compute do not take turns
+  on a runtime thread, and a deadline interrupts computing code only while somebody waits for its
+  answer. Anything new that must interrupt running backend code has to advance the epoch itself.
 - **`Stop`** is a message of the queue: the calls before it run to their end. **`Terminate`**
   goes past the queue and drops the call in progress. A command that needs a stopped backend waits
   for `manager::STOP_WAIT` and then reports the lapp as still stopping (`LappInfo::is_stopping`,
@@ -250,9 +252,9 @@ need its own way to unpack the bundle.
   `platform.lang`, `platform.frontend_assets_root` (defaults to `lapps/front`),
   `log.spec`, `lapps.back_root`, `lapps.config_root`, `lapps.data_root`, `lapps.allowed`,
   `lapps.memory_limit_mb` (256 MB per instance), `lapps.runtime_threads` (worker threads of the
-  runtime of the lapps; if not set, the number of cores, on Android a half of them and four at most),
-  `lapps.yield_interval_ms` (how often running backend code gives way, 10 ms, on Android 100 ms) and `lapps.queue_timeout_ms` (how long a request waits for a busy
-  backend, 10 s); none of the three may be zero. There is no platform-wide call deadline: it is a
+  runtime of the lapps; if not set, the number of cores, on Android a half of them and four at most)
+  and `lapps.queue_timeout_ms` (how long a request waits for a busy
+  backend, 10 s); neither of the two may be zero. There is no platform-wide call deadline: it is a
   user decision per lapp (`application.call_timeout_ms` in `lapps.config_root/<name>.toml`).
   The stdout / stderr of a lapp backend are logged under the target `lapp::<name>` (`info` / `warn`),
   so `log.spec = "info, lapp::echo=debug"` tunes one lapp. Path is

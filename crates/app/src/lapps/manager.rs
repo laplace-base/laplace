@@ -14,7 +14,7 @@ use wasmtime::{Config, Engine};
 
 use crate::api::http::{self, Header, Request, Response, laplace};
 use crate::front::Subscriber;
-use crate::lapps::actor::{self, BackWasm, Closing, EpochTicker};
+use crate::lapps::actor::{self, BackWasm, Closing};
 use crate::lapps::{Lapp, LappEntry, LappError, LappResult};
 
 /// The header of a request of another lapp that names that lapp; the host sets it.
@@ -56,7 +56,6 @@ impl LappsManager {
         config.epoch_interruption(true);
 
         let engine = Engine::new(&config).expect("the engine config is valid");
-        let ticker = EpochTicker::start(&engine, Duration::from_millis(settings.yield_interval_ms.max(1)));
 
         let mut linker = Linker::new(&engine);
         wasmtime_wasi::p2::add_to_linker_async(&mut linker).expect("the WASI imports link");
@@ -82,7 +81,6 @@ impl LappsManager {
         Self {
             wasm: Arc::new(BackWasm {
                 engine,
-                ticker,
                 linker,
                 data_root: settings.data_root.clone(),
                 memory_limit_bytes: usize::try_from(settings.memory_limit_mb.saturating_mul(1 << 20))
@@ -432,7 +430,7 @@ impl LappsManager {
         let lapp = Arc::new(Lapp::read(&self.settings, name, &lapp_dir)?);
 
         let back = lapp.has_backend().then(|| {
-            let (back, inputs) = actor::channels(&self.ctx, name);
+            let (back, inputs) = actor::channels(&self.ctx, name, &self.wasm.engine);
             actor::spawn(
                 &self.ctx,
                 self.runtime(),

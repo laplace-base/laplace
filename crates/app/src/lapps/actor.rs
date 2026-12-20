@@ -5,14 +5,19 @@
 //!
 //! A call of the backend is a future the actor waits for together with the termination signal and
 //! the deadline of the call, if the lapp has one: dropping the future is what interrupts the call.
+//!
+//! Code of a backend that computes gives way to the actor only when the epoch of the engine
+//! advances, and nothing advances it by the clock: a termination does, and those who wait for an
+//! answer do at the deadline of the work. So backends that compute do not take turns on a thread.
 
 use std::any::Any;
 use std::future::{self, Future};
 use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
+use std::pin::pin;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
-use std::thread;
+use std::task::Poll;
 use std::time::{Duration, Instant};
 
 use anyhow::anyhow;
@@ -31,99 +36,9 @@ use crate::database::CallInterrupt;
 use crate::lapps::{Compiled, Lapp, LappError, LappResult, LappState, compile};
 use crate::wasi::WasiStates;
 
-/// Advances the epoch of the engine, at which running code of a backend gives way — but only
-/// while some backend works: with nothing to interrupt, nothing wakes the device up.
-///
-/// A thread of its own, not a task: the tasks of a runtime whose threads are all taken by running
-/// backends get no turn, and it is the tick that makes those backends give way.
-pub struct EpochTicker(Arc<Ticking>);
-
-#[derive(Default)]
-struct Ticking {
-    state: Mutex<TickingState>,
-    changed: Condvar,
-}
-
-#[derive(Default)]
-struct TickingState {
-    /// How many pieces of work of the backends are in progress.
-    works: usize,
-    /// The ticker is dropped: its thread ends.
-    closed: bool,
-}
-
-impl Ticking {
-    fn state(&self) -> MutexGuard<'_, TickingState> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-}
-
-/// A piece of work of a backend in progress: the epoch advances until it is dropped.
-pub struct Working(Arc<Ticking>);
-
-impl Drop for Working {
-    fn drop(&mut self) {
-        self.0.state().works -= 1;
-    }
-}
-
-impl EpochTicker {
-    /// Starts the thread that advances the epoch of `engine` every `interval` while there is work.
-    pub fn start(engine: &Engine, interval: Duration) -> Self {
-        let ticking = Arc::new(Ticking::default());
-        let (engine, shared) = (engine.weak(), ticking.clone());
-
-        let ticker = thread::Builder::new().name("lapps-epoch".into()).spawn(move || {
-            loop {
-                {
-                    // Checked and waited for under one lock: work that starts is not missed.
-                    let mut state = shared.state();
-                    while state.works == 0 && !state.closed {
-                        state = shared.changed.wait(state).unwrap_or_else(PoisonError::into_inner);
-                    }
-                    if state.closed {
-                        break;
-                    }
-                }
-                let Some(engine) = engine.upgrade() else {
-                    break;
-                };
-                engine.increment_epoch();
-                drop(engine);
-                thread::sleep(interval);
-            }
-        });
-        if let Err(err) = ticker {
-            log::error!("Failed to start the epoch ticker, running backends are not interrupted: {err}");
-        }
-        Self(ticking)
-    }
-
-    /// Tells that a piece of work of a backend starts: by the returned guard, so that its end is
-    /// told however it ends — done, failed, dropped or panicked.
-    pub fn work(&self) -> Working {
-        self.0.state().works += 1;
-        self.0.changed.notify_one();
-        Working(self.0.clone())
-    }
-
-    #[cfg(test)]
-    fn works(&self) -> usize {
-        self.0.state().works
-    }
-}
-
-impl Drop for EpochTicker {
-    fn drop(&mut self) {
-        self.0.state().closed = true;
-        self.0.changed.notify_one();
-    }
-}
-
 /// What the backends of all the lapps are run with.
 pub struct BackWasm {
     pub engine: Engine,
-    pub ticker: EpochTicker,
     pub linker: Linker<WasiStates>,
     /// The root of the default data directories of the lapps.
     pub data_root: PathBuf,
@@ -140,6 +55,10 @@ pub struct BackStatus {
 
     /// When the call in progress has started.
     pub busy_since: Option<Instant>,
+
+    /// The deadline of the work in progress, if the lapp has one: for those who wait for the work,
+    /// to make the backend notice it.
+    pub deadline: Option<Instant>,
 
     /// A stop is in the queue of the actor, behind the calls before it.
     pub stopping: bool,
@@ -251,6 +170,8 @@ pub struct BackHandle {
     terminate: mpsc::Sender<Terminate>,
     status: watch::Sender<BackStatus>,
     interrupt: Arc<CallInterrupt>,
+    /// Its epoch is what makes running code of a backend give way to the actor.
+    engine: Engine,
 }
 
 impl BackHandle {
@@ -282,20 +203,75 @@ impl BackHandle {
         make: impl FnOnce(Claim, oneshot::Sender<LappResult<R>>) -> LappMessage,
     ) -> LappResult<R> {
         let claim = Claim::default();
-        let (reply_sender, mut answer) = oneshot::channel();
+        let (reply_sender, answer) = oneshot::channel();
         self.send(make(claim.clone(), reply_sender))?;
+        self.answer(answer, Some((&claim, queue_timeout))).await
+    }
 
-        let answer = loop {
-            match tokio::time::timeout(queue_timeout, &mut answer).await {
-                Ok(answer) => break answer,
-                // The start of the backend — its compilation, on a slow device — is not the queue:
-                // the requests that have come meanwhile wait for it, and for their turn after.
-                Err(_) if self.status().state == BackState::Starting => {},
-                Err(_) if claim.take() => return Err(LappError::Busy(self.name)),
-                Err(_) => break answer.await,
-            }
+    /// Waits for the answer of the actor to a request that may wait in its queue for `queued` at
+    /// most. Whoever waits for an answer also keeps the deadlines of the backend, see
+    /// [`Self::keep_deadlines`].
+    async fn answer<R>(
+        &self,
+        answer: oneshot::Receiver<LappResult<R>>,
+        queued: Option<(&Claim, Duration)>,
+    ) -> LappResult<R> {
+        tokio::select! {
+            answer = answer => answer.unwrap_or_else(|_| Err(self.stopping_error())),
+            busy = self.taken_back(queued) => Err(busy),
+            () = self.keep_deadlines() => unreachable!("the deadlines are kept without an end"),
+        }
+    }
+
+    /// Ends when the request has waited in the queue for its `queued` time and is taken back from
+    /// the actor, with the error to answer it with. Never ends for a request that does not wait in
+    /// the queue, or that the actor has got to: that one is waited for to its end.
+    async fn taken_back(&self, queued: Option<(&Claim, Duration)>) -> LappError {
+        let Some((claim, timeout)) = queued else {
+            return future::pending().await;
         };
-        answer.unwrap_or_else(|_| Err(self.stopping_error()))
+
+        loop {
+            tokio::time::sleep(timeout).await;
+            // The start of the backend — its compilation, on a slow device — is not the queue: the
+            // requests that have come meanwhile wait for it, and then for their turn.
+            if self.status().state != BackState::Starting {
+                break;
+            }
+        }
+
+        if claim.take() {
+            LappError::Busy(self.name)
+        } else {
+            future::pending().await
+        }
+    }
+
+    /// Makes the backend notice the deadlines of its work, for as long as this is waited for; never
+    /// ends. Code that computes gives way to the actor only when the epoch advances, and nothing
+    /// advances it by the clock: at a deadline the actor publishes, this does, once — the actor
+    /// then looks at the clock itself.
+    async fn keep_deadlines(&self) {
+        let mut status = self.status.subscribe();
+        loop {
+            // The handle holds a sender of the status: the waiting does not fail.
+            let Ok(Some(deadline)) = status
+                .wait_for(|status| status.deadline.is_some())
+                .await
+                .map(|status| status.deadline)
+            else {
+                return future::pending().await;
+            };
+
+            let mut work_is_over = pin!(status.wait_for(|status| status.deadline != Some(deadline)));
+            if tokio::time::timeout_at(deadline.into(), &mut work_is_over)
+                .await
+                .is_err()
+            {
+                self.engine.increment_epoch();
+                work_is_over.await.ok();
+            }
+        }
     }
 
     /// Calls `handle` of the backend, starting it if needed.
@@ -324,7 +300,7 @@ impl BackHandle {
         self.send(LappMessage::Start {
             reply_sender: Some(reply_sender),
         })?;
-        answer.await.unwrap_or_else(|_| Err(self.stopping_error()))
+        self.answer(answer, None).await
     }
 
     /// Tells the backend to start, without waiting for it: a failure goes to the log.
@@ -357,13 +333,17 @@ impl BackHandle {
     /// Stops the backend at once: its call in progress is interrupted, and the requests in its
     /// queue are refused.
     pub async fn terminate(&self) {
-        let (terminate, interrupt) = (self.terminate.clone(), self.interrupt.clone());
+        let (terminate, interrupt, engine) = (self.terminate.clone(), self.interrupt.clone(), self.engine.clone());
         // A task of its own: the flag and the signal go together even if the caller is gone.
         let terminated = tokio::spawn(async move {
             // Interrupts what dropping the call does not: a database statement.
             interrupt.set_terminating(true);
             let (reply_sender, answer) = oneshot::channel();
-            if terminate.send(Terminate { reply_sender }).await.is_err() || answer.await.is_err() {
+            let sent = terminate.send(Terminate { reply_sender }).await.is_ok();
+            // Code that computes gives way to the actor at the next epoch. After the signal, not
+            // before: the actor that finds no signal lets the code go on, for good.
+            engine.increment_epoch();
+            if !sent || answer.await.is_err() {
                 interrupt.set_terminating(false);
             }
         });
@@ -386,7 +366,7 @@ pub struct BackInputs {
 
 /// The handle of the backend of the lapp `name` and the inputs of its actor, which is yet to be
 /// started ([`spawn`]).
-pub fn channels(ctx: &Context<LappName>, name: LappName) -> (BackHandle, BackInputs) {
+pub fn channels(ctx: &Context<LappName>, name: LappName, engine: &Engine) -> (BackHandle, BackInputs) {
     let actor_id = name.to_owned();
     let handle = BackHandle {
         name,
@@ -394,6 +374,7 @@ pub fn channels(ctx: &Context<LappName>, name: LappName) -> (BackHandle, BackInp
         terminate: ctx.actor_sender::<Terminate>(actor_id),
         status: watch::Sender::new(BackStatus::default()),
         interrupt: Default::default(),
+        engine: engine.clone(),
     };
     let inputs = BackInputs {
         messages: ctx.actor_receiver::<LappMessage>(actor_id),
@@ -713,6 +694,13 @@ impl BackEnv {
         Ok(state)
     }
 
+    /// Tells the deadline of the work in progress to those who wait for it. Only a change is told:
+    /// work without a deadline, the usual one, wakes nobody up.
+    fn publish_deadline(&self, deadline: Option<Instant>) {
+        self.status
+            .send_if_modified(|status| std::mem::replace(&mut status.deadline, deadline) != deadline);
+    }
+
     /// Waits for `work` together with the termination and the deadline. Work that has not come to
     /// its end — interrupted, or failed — leaves the backend stopped: what it worked on is dropped.
     async fn interruptible<T>(
@@ -721,17 +709,23 @@ impl BackEnv {
         deadline: Deadline,
         work: impl Future<Output = LappResult<T>>,
     ) -> Result<LappResult<T>, Terminate> {
-        let _working = self.wasm.ticker.work();
+        let at = deadline.map(|(_, at)| at);
+        self.publish_deadline(at);
+
         let long = self.wasm.long_call;
         let long_call = tokio::time::sleep(long);
-        let timed_out = async {
-            match deadline {
-                Some((_, at)) => tokio::time::sleep_until(at.into()).await,
-                None => future::pending().await,
-            }
-        };
+        let timer = sleep_until(at.map(Into::into));
         let work = AssertUnwindSafe(work).catch_unwind();
-        tokio::pin!(long_call, timed_out, work);
+        tokio::pin!(long_call, timer, work);
+        // By the clock, not by the timer alone: the timers of a runtime whose threads compute may
+        // be late, and code that has given way once does not do it again by itself.
+        let mut timed_out = future::poll_fn(|cx| {
+            if at.is_some_and(|at| Instant::now() >= at) {
+                Poll::Ready(())
+            } else {
+                timer.as_mut().poll(cx)
+            }
+        });
 
         let mut done = loop {
             tokio::select! {
@@ -754,6 +748,7 @@ impl BackEnv {
             done = Err(Interrupt::Terminated(terminate));
         }
 
+        self.publish_deadline(None);
         let result = match done {
             Ok(result) => result,
             Err(Interrupt::Terminated(terminate)) => return Err(terminate),
@@ -772,75 +767,18 @@ impl BackEnv {
     }
 }
 
+/// Waits until `at`; for ever without it.
+async fn sleep_until(at: Option<tokio::time::Instant>) {
+    match at {
+        Some(at) => tokio::time::sleep_until(at).await,
+        None => future::pending().await,
+    }
+}
+
 fn panic_message(panic: &(dyn Any + Send)) -> &str {
     panic
         .downcast_ref::<&str>()
         .copied()
         .or_else(|| panic.downcast_ref::<String>().map(String::as_str))
         .unwrap_or("unknown panic")
-}
-
-#[cfg(test)]
-mod tests {
-    use std::sync::atomic::AtomicU64;
-
-    use wasmtime::{Config, Instance, Module, Store, UpdateDeadline};
-
-    use super::*;
-
-    #[test]
-    fn epoch_advances_only_while_there_is_work() {
-        let mut config = Config::new();
-        config.epoch_interruption(true);
-        let engine = Engine::new(&config).unwrap();
-        let ticker = EpochTicker::start(&engine, Duration::from_millis(5));
-
-        // Code that runs without an end counts the ticks it sees, and ends at one when told to.
-        let (ticks, stop) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicBool::new(false)));
-        let spinning = {
-            let (engine, ticks, stop) = (engine.clone(), ticks.clone(), stop.clone());
-            thread::spawn(move || {
-                let module = Module::new(&engine, r#"(module (func (export "spin") (loop (br 0))))"#).unwrap();
-                let mut store = Store::new(&engine, ());
-                store.set_epoch_deadline(1);
-                store.epoch_deadline_callback(move |_| {
-                    ticks.fetch_add(1, Ordering::Relaxed);
-                    if stop.load(Ordering::Relaxed) {
-                        Err(wasmtime::Error::msg("stopped"))
-                    } else {
-                        Ok(UpdateDeadline::Continue(1))
-                    }
-                });
-                let instance = Instance::new(&mut store, &module, &[]).unwrap();
-                let spin = instance.get_typed_func::<(), ()>(&mut store, "spin").unwrap();
-                spin.call(&mut store, ()).unwrap_err();
-            })
-        };
-        let seen = || ticks.load(Ordering::Relaxed);
-
-        thread::sleep(Duration::from_millis(150));
-        assert_eq!(seen(), 0);
-
-        let (first, second) = (ticker.work(), ticker.work());
-        thread::sleep(Duration::from_millis(150));
-        assert!(seen() >= 5, "{}", seen());
-
-        // One piece of work is enough for the epoch to go on.
-        drop(first);
-        assert_eq!(ticker.works(), 1);
-        let before = seen();
-        thread::sleep(Duration::from_millis(150));
-        assert!(seen() >= before + 5, "{before} -> {}", seen());
-
-        drop(second);
-        assert_eq!(ticker.works(), 0);
-        thread::sleep(Duration::from_millis(50));
-        let before = seen();
-        thread::sleep(Duration::from_millis(150));
-        assert_eq!(seen(), before);
-
-        stop.store(true, Ordering::Relaxed);
-        let _work = ticker.work();
-        spinning.join().unwrap();
-    }
 }
