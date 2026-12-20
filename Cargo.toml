@@ -33,6 +33,7 @@ strip = "debuginfo"
 [workspace.dependencies]
 android_logger = { version = "0.15", default-features = false }
 anyhow = "1.0"
+base64 = "0.23"
 bytes = "1.12"
 clap = { version = "4.6", features = ["derive"] }
 config = "0.15"

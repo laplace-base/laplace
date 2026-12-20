@@ -11,6 +11,7 @@ description = "The frontend of the local-first web-application platform"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+base64 = { workspace = true }
 console_log = { workspace = true }
 const_format = { workspace = true }
 rust-i18n = { workspace = true }

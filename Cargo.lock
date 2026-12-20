@@ -2814,6 +2814,7 @@ version = "0.1.0"
 dependencies = [
  "android_logger",
  "anyhow",
+ "base64 0.23.1",
  "bytes",
  "clap",
  "ed25519-dalek",
@@ -2876,6 +2877,7 @@ dependencies = [
 name = "laplace-front"
 version = "0.1.0"
 dependencies = [
+ "base64 0.23.1",
  "console_log",
  "const_format",
  "hypertext",
