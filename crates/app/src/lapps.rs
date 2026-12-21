@@ -108,6 +108,9 @@ impl LappEntry {
                 .as_ref()
                 .and_then(|install| laplace_lar::fingerprint_of_hex(install.publisher.as_deref()?)),
             user_settings,
+            // What is on the disk next to the lapp is told by `State::lapp_info`.
+            has_frontend: false,
+            has_icon: false,
         }
     }
 }

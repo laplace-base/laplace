@@ -1,148 +1,75 @@
-//! The list of the lapps: what `get_lapps` tells, with opening and stopping.
+//! The lapps as `get_lapps` tells them: the page of their list, what every page shows of a lapp —
+//! its status, its actions, its menu — and the actions themselves.
 //!
-//! Every action is an htmx request to a client path that the `client-router` extension hands to
-//! [`route`](crate::route): `/lapps` renders the list, `/lapps/<name>/open` and `/lapps/<name>/stop`
-//! act and render it anew.
+//! An action is an htmx request to `/lapps/<name>/<action>` that the `client-router` extension
+//! hands to [`route`](crate::route). Its answer goes nowhere by itself (`hx-swap="none"`): what has
+//! changed on the current page comes out of band ([`refresh`]), and what there is to tell — as a
+//! notification.
 //!
-//! A backend that is busy with a call does not stop at once. Whatever has asked for it — the Stop
-//! button, a change of the settings, an update or a removal of the lapp — then shows
-//! [`stopping_prompt`]: to wait more, which is the action once again, or to terminate the backend.
+//! A backend that is busy with a call does not stop at once. Whatever has asked for it — a stop, a
+//! change of the settings, an update or a removal of the lapp — then shows [`stopping_prompt`]: to
+//! wait more, which is the action once again, or to terminate the backend.
 
 use std::collections::HashMap;
 
-use const_format::concatcp;
 use hypertext::prelude::{GlobalAttributes, HtmxAttributes, hypertext_elements};
-use hypertext::{Renderable, RenderableExt, rsx};
+use hypertext::{Renderable, rsx};
 use iconic::fontawesome;
 use laplace_settings::lapp::{BackState, LappInfo};
 use rust_i18n::t;
 use wingy_hypertext::appearance::Appearance::*;
 use wingy_hypertext::attributes::CommonAttributeSetters;
 use wingy_hypertext::attrs;
-use wingy_hypertext::class::{CLUSTER, GAP_S, GAP_XS, HEADING_L, HEADING_M, ICON, SIZE_SMALL, SPLIT, STACK, START};
+use wingy_hypertext::class::{CLUSTER, GAP_S, GAP_XS, HEADING_M, ICON, SIZE_SMALL, SPLIT, STACK, START};
 use wingy_hypertext::component::badge::Badge;
 use wingy_hypertext::component::button::Button;
 use wingy_hypertext::component::callout::Callout;
+use wingy_hypertext::component::dropdown::{Dropdown, DropdownItem, DropdownItemIcon, DropdownItemLabel, DropdownMenu};
+use wingy_hypertext::component::switch::Switch;
+use wingy_hypertext::helper::popup::PopupPlacement::BottomEnd;
 use wingy_hypertext::htmx::HtmxSetters;
+use wingy_hypertext::layout::divider::Divider;
 use wingy_hypertext::variant::Variant::*;
 
-use crate::{api, settings};
+use crate::nav::{self, Page};
+use crate::notifications::{self, Kind};
+use crate::reply::Reply;
+use crate::settings::control;
+use crate::{add, api, dashboard, lapp, remove, settings};
 
-/// The element the list is rendered into; it reloads on the `refresh-lapps` event of the body.
-pub const LIST_ID: &str = "lapps";
-pub const LIST_SELECTOR: &str = "#lapps";
+/// The list of the lapps on its page.
+const LIST_ID: &str = "lapps-list";
 
-/// The errors of the launcher that belong to no row.
-pub const ERRORS_ID: &str = "launcher-errors";
-
-/// A badge or an action of a row that does not apply to the lapp: it keeps its place, but is not
-/// seen.
-const HIDDEN_ACTION: &str = "lapp-action-hidden";
-
-/// The list container: loads the list at once and on every `refresh-lapps`.
-pub fn container() -> impl Renderable {
-    rsx! {
-        <div id=LIST_ID class=STACK hx-get="/lapps" hx-trigger="load, refresh-lapps from:body" hx-swap="innerHTML"></div>
-    }
-}
-
-/// Handles the action `path`, if it is one of the list: `/lapps` renders the list, an action on a
-/// lapp renders its row, or nothing for opening it.
-pub async fn route(path: &str, params: &HashMap<String, String>) -> Option<String> {
-    let action = path.strip_prefix("/lapps")?;
-    let error = match action.trim_start_matches('/').split_once('/') {
-        None => None,
-        // The list anew: the cleaned name is gone from the leftovers, a failure is shown above.
-        Some((name, "clean")) => api::clean_web_data(name)
-            .await
-            .err()
-            .map(|err| t!("lapps.clean_failed", name = name, error = err).into_owned()),
-        Some((name, "update")) => return Some(update(name, params).await),
-        Some((name, "stop")) => return Some(stop(name, params.contains_key(TERMINATE)).await),
-        // The row does not change: the backend starts on the first request of the window, and the
-        // list catches up when the launcher has the focus again.
-        // A failure goes to the errors of the launcher, out of band.
-        Some((name, "open")) => {
-            let Err(err) = api::open_lapp(name).await else {
-                return Some(String::new());
-            };
-
-            let error = t!("lapps.open_failed", name = name, error = err);
-            log::error!("{error}");
-
-            return Some(
-                rsx! {
-                    <div id=ERRORS_ID class=STACK hx-swap-oob="true">(error_callout(&error))</div>
-                }
-                .render()
-                .into_inner(),
-            );
-        },
-        Some(_) => Some(t!("lapps.unknown_action", path = path).into_owned()),
-    };
-
-    if let Some(error) = &error {
-        log::error!("{error}");
-    }
-
-    let leftovers = api::web_data_leftovers().await.unwrap_or_else(|err| {
-        log::error!("Failed to get the window data leftovers: {err}");
-        Vec::new()
-    });
-    let html = match api::get_lapps().await {
-        Ok(lapps) => list(&lapps, &leftovers, error.as_deref()).render().into_inner(),
-        Err(err) => {
-            let error = t!("lapps.list_failed", error = err).into_owned();
-            log::error!("{error}");
-            list(&[], &leftovers, Some(&error)).render().into_inner()
-        },
-    };
-    Some(html)
-}
-
-pub fn row_id(name: &str) -> String {
-    format!("lapp-{name}")
-}
-
-pub fn row_selector(name: &str) -> String {
-    format!("#lapp-{}", name)
-}
-
-/// Changes a setting of the lapp `name` and renders its row from the answer, with the settings
-/// open; on a failure, the row as it is, with the error.
-async fn update(name: &str, params: &HashMap<String, String>) -> String {
-    let updated = match settings::query(name, params) {
-        Ok(query) => api::update_lapp(&query).await.map_err(|err| err.to_string()),
-        Err(err) => Err(err),
-    };
-    row(name, updated, true, |err| {
-        t!("lapps.change_failed", name = name, error = err).into_owned()
-    })
-    .await
-}
-
-/// A closable error message.
-pub fn error_callout(error: &str) -> impl Renderable + '_ {
-    rsx! {
-        <Callout variant=Danger>
-            <div class=(SPLIT, " ", GAP_S)>
-                <span>(error)</span>
-                <Button class=(concatcp!(SIZE_SMALL, " ", "close")) appearance=Plain variant=Danger pill=true>
-                    <span class=ICON>(fontawesome::solid::Xmark)</span>
-                </Button>
-            </div>
-        </Callout>
-    }
-}
+/// The action that stops a backend.
+pub const STOP: &str = "stop";
 
 /// The parameter of an action that waits for a backend to stop: terminate it first.
 pub const TERMINATE: &str = "terminate";
 
+pub fn action_path(name: &str, action: &str) -> String {
+    format!("/lapps/{name}/{action}")
+}
+
+/// The registered lapps; a failure is told to the user if there is `reply` to tell it with.
+pub async fn fetch(reply: Option<&mut Reply>) -> Vec<LappInfo> {
+    api::get_lapps().await.unwrap_or_else(|err| {
+        let error = t!("lapps.list_failed", error = err);
+        match reply {
+            Some(reply) => reply.error(error, None),
+            None => log::error!("{error}"),
+        }
+        Vec::new()
+    })
+}
+
+/// The lapp `name` as it is now.
+pub async fn find(name: &str) -> Option<LappInfo> {
+    fetch(None).await.into_iter().find(|lapp| lapp.name.as_str() == name)
+}
+
 /// Whether the backend of the lapp `name` is still busy though it has been asked to stop.
 pub async fn is_stopping(name: &str) -> bool {
-    api::get_lapps()
-        .await
-        .is_ok_and(|lapps| lapps.iter().any(|lapp| lapp.name.as_str() == name && lapp.is_stopping))
+    find(name).await.is_some_and(|lapp| lapp.is_stopping)
 }
 
 /// Terminates the backend of the lapp `name` if `params` of an action say so.
@@ -154,9 +81,115 @@ pub async fn terminate_if_asked(name: &str, params: &HashMap<String, String>) {
     }
 }
 
+/// Handles the action `path`, if it is one on a lapp.
+pub async fn route(path: &str, params: &HashMap<String, String>, current: &Page<'_>, reply: &mut Reply) -> bool {
+    let Some((name, action)) = path.strip_prefix("/lapps/").and_then(|rest| rest.split_once('/')) else {
+        return false;
+    };
+
+    match action {
+        // Nothing changes on the page: the backend starts on the first request of the window, and
+        // the page catches up when the launcher has the focus again.
+        "open" => {
+            if let Err(err) = api::open_lapp(name).await {
+                reply.error(t!("lapps.open_failed", name = name, error = err), Some(name));
+            }
+            return true;
+        },
+        "start" => {
+            if let Err(err) = api::start_lapp(name).await {
+                reply.error(t!("lapps.start_failed", name = name, error = err), Some(name));
+            }
+        },
+        STOP => stop(name, params.contains_key(TERMINATE), reply).await,
+        "update" => update(name, params, current, reply).await,
+        "clean" => match api::clean_web_data(name).await {
+            Ok(()) => reply.notify(Kind::Success, t!("lapps.cleaned", name = name), None),
+            Err(err) => reply.error(t!("lapps.clean_failed", name = name, error = err), None),
+        },
+        _ => reply.error(t!("lapps.unknown_action", path = path), None),
+    }
+
+    refresh(current, reply).await;
+    true
+}
+
+/// Stops the backend of the lapp `name`, or terminates it.
+async fn stop(name: &str, terminate: bool, reply: &mut Reply) {
+    let stopped = if terminate {
+        api::terminate_lapp(name)
+            .await
+            .map_err(|err| t!("lapps.terminate_failed", name = name, error = err))
+    } else {
+        api::stop_lapp(name)
+            .await
+            .map_err(|err| t!("lapps.stop_failed", name = name, error = err))
+    };
+
+    reply.forget_stopping(name);
+    match stopped {
+        Ok(lapp) if lapp.is_stopping => reply.ask_stopping(name),
+        Ok(_) => {},
+        Err(error) => reply.error(error, Some(name)),
+    }
+}
+
+/// Changes a setting of the lapp `name`. On the page of the lapp only the part of the settings
+/// the change is in is rendered anew: from the answer, or — on a failure — as it is.
+async fn update(name: &str, params: &HashMap<String, String>, current: &Page<'_>, reply: &mut Reply) {
+    let updated = match settings::query(name, params) {
+        Ok(query) => api::update_lapp(&query).await.map_err(|err| err.to_string()),
+        Err(err) => Err(err),
+    };
+
+    reply.forget_stopping(name);
+    let lapp = match updated {
+        Ok(lapp) => {
+            // The change needs the backend stopped, and it is busy with a call.
+            if lapp.is_stopping {
+                reply.ask_stopping(name);
+            }
+            Some(lapp)
+        },
+        Err(err) => {
+            reply.error(t!("lapps.change_failed", name = name, error = err), Some(name));
+            find(name).await
+        },
+    };
+
+    if let (Some(lapp), Some(section)) = (&lapp, settings::Section::of(params))
+        && *current == Page::lapp(name)
+    {
+        reply.push(settings::section(lapp, section, true));
+    }
+}
+
+/// What the current page shows of the lapps, as it is now, out of band: after an action, and
+/// when the launcher window has the focus again — the lapps change while it is away.
+pub async fn refresh(current: &Page<'_>, reply: &mut Reply) {
+    match current {
+        Page::Dashboard => reply.push(dashboard::grid(&fetch(None).await, true)),
+        Page::Lapps => {
+            let lapps = fetch(None).await;
+            reply.push(list(&lapps, &leftover_names().await, true));
+        },
+        Page::Lapp(name) => {
+            if let Some(lapp) = find(&name).await {
+                reply.push(lapp::status(&lapp, true));
+            }
+        },
+        Page::Notifications | Page::Settings | Page::NotFound => {},
+    }
+}
+
+pub fn stopping_id(name: &str) -> String {
+    format!("stopping-{name}")
+}
+
 /// Asks what to do about the backend of the lapp `name` that is still busy with a call while an
 /// action waits for it to stop: to wait more or to terminate it. Either way the action `path` is
-/// asked again with `vals`, its parameters, and its answer goes to `target` as `swap` says.
+/// asked again with `vals`, its parameters, and its answer goes to `target` as `swap` says. The
+/// question is a notification, and is kept in the log.
 pub fn stopping_prompt<'a>(
     name: &'a str,
     path: &'a str,
@@ -169,197 +202,329 @@ pub fn stopping_prompt<'a>(
     terminate_vals.insert(TERMINATE.into(), "true".into());
     let terminate_vals = serde_json::Value::Object(terminate_vals).to_string();
     let hint = t!("lapps.terminate_hint").into_owned();
+    let question = t!("lapps.stopping_prompt", name = name).into_owned();
+    notifications::record(Kind::Warning, &question, Some(name));
 
     rsx! {
-        <Callout variant=Warning>
-            <div class=(STACK, " ", GAP_XS)>
-                <span>(t!("lapps.stopping_prompt", name = name))</span>
-                <div class=(CLUSTER, " ", GAP_XS)>
-                    <Button
-                        class=SIZE_SMALL
-                        appearance=Outlined
-                        hx_post=(path)
-                        hx_vals=(wait_vals.as_str())
-                        hx_target=(target)
-                        hx_swap=(swap)
-                    >
-                        (t!("lapps.wait_more"))
-                    </Button>
-                    <Button
-                        class=SIZE_SMALL
-                        variant=Danger
-                        appearance=Outlined
-                        attrs=(attrs!("title" = &hint))
-                        hx_post=(path)
-                        hx_vals=(terminate_vals.as_str())
-                        hx_target=(target)
-                        hx_swap=(swap)
-                    >
-                        (t!("lapps.terminate"))
-                    </Button>
+        <Callout variant=Warning id=(stopping_id(name))>
+            <div class=(SPLIT, " ", GAP_S)>
+                <div class=(STACK, " ", GAP_XS)>
+                    <span>(question)</span>
+                    <div class=(CLUSTER, " ", GAP_XS)>
+                        <Button
+                            class=SIZE_SMALL
+                            appearance=Outlined
+                            hx_post=(path)
+                            hx_vals=(wait_vals.clone())
+                            hx_target=(target)
+                            hx_swap=(swap)
+                        >
+                            (t!("lapps.wait_more"))
+                        </Button>
+                        <Button
+                            class=SIZE_SMALL
+                            variant=Danger
+                            appearance=Outlined
+                            attrs=(attrs!("title" = &hint))
+                            hx_post=(path)
+                            hx_vals=(terminate_vals.clone())
+                            hx_target=(target)
+                            hx_swap=(swap)
+                        >
+                            (t!("lapps.terminate"))
+                        </Button>
+                    </div>
                 </div>
+                (notifications::close_button(Warning))
             </div>
         </Callout>
     }
 }
 
-/// Stops the backend of the lapp `name`, or terminates it. Only the status and the buttons of its
-/// row change, so only they are sent, out of band, with the errors of the row: its open settings
-/// stay open.
-async fn stop(name: &str, terminate: bool) -> String {
-    let stopped = if terminate {
-        api::terminate_lapp(name)
-            .await
-            .map_err(|err| t!("lapps.terminate_failed", name = name, error = err))
-    } else {
-        api::stop_lapp(name)
-            .await
-            .map_err(|err| t!("lapps.stop_failed", name = name, error = err))
-    };
-    let (lapp, error) = match stopped {
-        Ok(lapp) => (Some(lapp), None),
-        Err(error) => {
-            log::error!("{error}");
-            let current = api::get_lapps()
-                .await
-                .ok()
-                .and_then(|lapps| lapps.into_iter().find(|lapp| lapp.name.as_str() == name));
-            (current, Some(error))
-        },
-    };
-
-    rsx! {
-        @if let Some(lapp) = &lapp {
-            (status(lapp, true))
-            (stop_button(lapp, true))
-            (stopping(lapp, true))
-        }
-        (errors(name, error.as_deref(), true))
-    }
-    .render()
-    .into_inner()
-}
-
-/// The status badge of the row. A badge is always there, hidden without a status, so that the row
-/// keeps its height: a badge is taller than the line of the title.
-fn status(lapp: &LappInfo, oob: bool) -> impl Renderable + '_ {
-    let id = format!("{}-status", row_id(&lapp.name));
+/// What the backend of the lapp is doing, if anything is to be said of it.
+pub fn status(lapp: &LappInfo) -> impl Renderable + '_ {
     let busy = t!("lapps.busy", seconds = lapp.busy_ms.unwrap_or_default() / 1000);
     rsx! {
-        <span id=(id) hx-swap-oob=[oob.then_some("true")]>
-            @if !lapp.user_settings.enabled() {
-                <Badge variant=Neutral appearance=Outlined>(t!("lapps.disabled"))</Badge>
-            } @else if lapp.is_stopping {
-                <Badge variant=Warning>(t!("lapps.stopping"))</Badge>
-            } @else {
-                @match lapp.back_state {
-                    BackState::Busy => { <Badge variant=Warning appearance=Outlined>(busy)</Badge> }
-                    BackState::Starting => { <Badge variant=Neutral>(t!("lapps.starting"))</Badge> }
-                    BackState::Running => { <Badge variant=Success>(t!("lapps.running"))</Badge> }
-                    BackState::Stopped => { <Badge variant=Success class=HIDDEN_ACTION>(t!("lapps.running"))</Badge> }
-                }
+        @if !lapp.user_settings.enabled() {
+            <Badge variant=Neutral appearance=Outlined>(t!("lapps.disabled"))</Badge>
+        } @else if lapp.is_stopping {
+            <Badge variant=Warning>(t!("lapps.stopping"))</Badge>
+        } @else {
+            @match lapp.back_state {
+                BackState::Busy => { <Badge variant=Warning appearance=Outlined>(busy)</Badge> }
+                BackState::Starting => { <Badge variant=Neutral>(t!("lapps.starting"))</Badge> }
+                BackState::Running => { <Badge variant=Success>(t!("lapps.running"))</Badge> }
+                BackState::Stopped => {}
             }
-        </span>
+        }
     }
 }
 
-/// The Stop button of the row, and the Terminate one next to it while the backend is in a call.
-/// Stop is always there, hidden when there is nothing to stop, so that the row keeps its width.
-fn stop_button(lapp: &LappInfo, oob: bool) -> impl Renderable + '_ {
-    let id = format!("{}-stop", row_id(&lapp.name));
-    let path = format!("/lapps/{}/stop", lapp.name);
-    let stoppable = lapp.has_backend && lapp.is_running;
-    let terminable = stoppable && (lapp.back_state == BackState::Busy || lapp.is_stopping);
-    let hint = t!("lapps.stop_hint");
+/// What can be done with the lapp as it is now.
+pub struct Actions {
+    /// Its window can be opened.
+    pub open: bool,
+    /// Its backend can be started without a window: it has no frontend to start it.
+    pub start: bool,
+    pub stop: bool,
+    /// Its backend is in a call, or waits for one to end: it can only be interrupted.
+    pub terminate: bool,
+}
+
+impl Actions {
+    pub fn of(lapp: &LappInfo) -> Self {
+        let enabled = lapp.user_settings.enabled();
+        let stop = lapp.has_backend && lapp.is_running;
+
+        Self {
+            open: enabled && lapp.has_frontend,
+            start: enabled && lapp.has_backend && !lapp.has_frontend && !lapp.is_running,
+            stop,
+            terminate: stop && (lapp.back_state == BackState::Busy || lapp.is_stopping),
+        }
+    }
+}
+
+fn terminate_vals() -> String {
+    format!(r#"{{"{TERMINATE}":"true"}}"#)
+}
+
+/// The buttons of the actions on the lapp.
+pub fn action_buttons(lapp: &LappInfo) -> impl Renderable + '_ {
+    let actions = Actions::of(lapp);
+    let stop_path = action_path(&lapp.name, STOP);
+    let stop_hint = t!("lapps.stop_hint");
     let terminate_hint = t!("lapps.terminate_hint");
-    let terminate_vals = format!(r#"{{"{TERMINATE}":"true"}}"#);
-    let class = if stoppable {
-        SIZE_SMALL.to_owned()
-    } else {
-        format!("{SIZE_SMALL} {HIDDEN_ACTION}")
-    };
+    let open_hint = t!("lapps.open_hint");
 
     rsx! {
-        <span id=(id) class=(CLUSTER, " ", GAP_XS) hx-swap-oob=[oob.then_some("true")]>
-            @if terminable {
-                <Button
-                    class=SIZE_SMALL
-                    variant=Danger
-                    appearance=Outlined
-                    attrs=(attrs!("title" = &terminate_hint))
-                    hx_post=(path.as_str())
-                    hx_vals=(terminate_vals.as_str())
-                    hx_swap="none"
-                >
-                    (t!("lapps.terminate"))
-                </Button>
-            }
+        @if actions.terminate {
             <Button
-                class=(class.as_str())
+                class=SIZE_SMALL
+                variant=Danger
                 appearance=Outlined
-                disabled=(!stoppable)
-                attrs=(attrs!("title" = &hint))
-                hx_post=(path.as_str())
+                attrs=(attrs!("title" = &terminate_hint))
+                hx_post=(stop_path.clone())
+                hx_vals=(terminate_vals())
+                hx_swap="none"
+            >
+                (t!("lapps.terminate"))
+            </Button>
+        }
+        @if actions.stop {
+            <Button
+                class=SIZE_SMALL
+                appearance=Outlined
+                attrs=(attrs!("title" = &stop_hint))
+                hx_post=(stop_path.clone())
                 hx_swap="none"
             >
                 (t!("lapps.stop"))
             </Button>
-        </span>
-    }
-}
-
-/// The question of the row about its backend that is asked to stop and is still busy.
-fn stopping(lapp: &LappInfo, oob: bool) -> impl Renderable + '_ {
-    let id = format!("{}-stopping", row_id(&lapp.name));
-    let path = format!("/lapps/{}/stop", lapp.name);
-    rsx! {
-        <div id=(id) hx-swap-oob=[oob.then_some("true")]>
-            @if lapp.is_stopping {
-                (stopping_prompt(&lapp.name, &path, &Default::default(), "this", "none"))
-            }
-        </div>
-    }
-}
-
-/// The errors of the actions on the row.
-fn errors<'a>(name: &str, error: Option<&'a str>, oob: bool) -> impl Renderable + 'a {
-    let id = format!("{}-errors", row_id(name));
-    rsx! {
-        <div id=(id) hx-swap-oob=[oob.then_some("true")]>
-            @if let Some(error) = error {
-                (error_callout(error))
-            }
-        </div>
-    }
-}
-
-/// The row of the lapp `name` by the answer of an action on it; on a failure, the row as it is, with
-/// the error that `failed` tells.
-async fn row(
-    name: &str,
-    answer: Result<LappInfo, String>,
-    expanded: bool,
-    failed: impl FnOnce(String) -> String,
-) -> String {
-    let error = match answer {
-        Ok(lapp) => return item(&lapp, expanded, None).render().into_inner(),
-        Err(err) => failed(err),
-    };
-    log::error!("{error}");
-
-    let current = api::get_lapps()
-        .await
-        .ok()
-        .and_then(|lapps| lapps.into_iter().find(|lapp| lapp.name.as_str() == name));
-    match current {
-        Some(lapp) => item(&lapp, expanded, Some(&error)).render().into_inner(),
-        None => rsx! {
-            <div id=(row_id(name)) class="lapp">
-                (error_callout(&error))
-            </div>
         }
-        .render()
-        .into_inner(),
+        @if actions.start {
+            <Button class=SIZE_SMALL variant=Brand hx_post=(action_path(&lapp.name, "start")) hx_swap="none">
+                (t!("lapps.start"))
+            </Button>
+        }
+        @if actions.open {
+            <Button
+                class=SIZE_SMALL
+                variant=Brand
+                attrs=(attrs!("title" = &open_hint))
+                hx_post=(action_path(&lapp.name, "open"))
+                hx_swap="none"
+            >
+                (t!("lapps.open"))
+            </Button>
+        }
+    }
+}
+
+/// The menu of the lapp, with the button that opens it. An element that carries
+/// `data-context-menu` with the same `id` opens it as a context menu too.
+pub fn menu(lapp: &LappInfo, id: String) -> impl Renderable + '_ {
+    let actions = Actions::of(lapp);
+    let page = Page::lapp(&lapp.name).path();
+    let open = action_path(&lapp.name, "open");
+    let start = action_path(&lapp.name, "start");
+    let stop = action_path(&lapp.name, STOP);
+    let removal = remove::info_path(&lapp.name);
+    let terminate_vals = terminate_vals();
+
+    rsx! {
+        <Dropdown id=(id.clone()) placement=BottomEnd>
+            <DropdownMenu>
+                <DropdownItem attrs=(attrs!(
+                    "hx-get" = &page,
+                    "hx-target" = &nav::PAGE_SELECTOR,
+                    "hx-swap" = &"innerHTML",
+                    "data-nav" = &""
+                ))>
+                    <DropdownItemIcon>(fontawesome::solid::Gear)</DropdownItemIcon>
+                    <DropdownItemLabel>(t!("settings.title"))</DropdownItemLabel>
+                </DropdownItem>
+                @if actions.open {
+                    <DropdownItem attrs=(attrs!("hx-post" = &open, "hx-swap" = &"none"))>
+                        <DropdownItemLabel>(t!("lapps.open"))</DropdownItemLabel>
+                    </DropdownItem>
+                }
+                @if actions.start {
+                    <DropdownItem attrs=(attrs!("hx-post" = &start, "hx-swap" = &"none"))>
+                        <DropdownItemLabel>(t!("lapps.start"))</DropdownItemLabel>
+                    </DropdownItem>
+                }
+                @if actions.stop {
+                    <DropdownItem attrs=(attrs!("hx-post" = &stop, "hx-swap" = &"none"))>
+                        <DropdownItemLabel>(t!("lapps.stop"))</DropdownItemLabel>
+                    </DropdownItem>
+                }
+                @if actions.terminate {
+                    <DropdownItem
+                        variant=Danger
+                        attrs=(attrs!("hx-post" = &stop, "hx-vals" = &terminate_vals, "hx-swap" = &"none"))
+                    >
+                        <DropdownItemLabel>(t!("lapps.terminate"))</DropdownItemLabel>
+                    </DropdownItem>
+                }
+                <Divider/>
+                // The dialog asks before anything is removed.
+                <DropdownItem
+                    variant=Danger
+                    attrs=(attrs!(
+                        "hx-post" = &removal,
+                        "hx-target" = &remove::BODY_SELECTOR,
+                        "hx-swap" = &"innerHTML"
+                    ))
+                >
+                    <DropdownItemIcon>(fontawesome::solid::Trash)</DropdownItemIcon>
+                    <DropdownItemLabel>(t!("remove.button"))</DropdownItemLabel>
+                </DropdownItem>
+            </DropdownMenu>
+        </Dropdown>
+    }
+}
+
+/// The icon of the lapp: its own, which only ever goes into an `<img>`, or the one of a lapp
+/// without any.
+pub fn icon(lapp: &LappInfo) -> impl Renderable + '_ {
+    let src = format!("/.laplace/icons/{}.png", lapp.name);
+    rsx! {
+        @if lapp.has_icon {
+            <img class="lapp-icon" src=(src) alt="" draggable="false">
+        } @else {
+            <span class=(ICON, " lapp-icon lapp-icon-none")>(fontawesome::solid::PuzzlePiece)</span>
+        }
+    }
+}
+
+/// The page of the list of the lapps.
+pub async fn page(reply: &mut Reply) {
+    let lapps = fetch(Some(reply)).await;
+    let leftover_names = leftover_names().await;
+    let add_dialog = format!("open {}", add::DIALOG_ID);
+
+    reply.push(rsx! {
+        <div class=SPLIT>
+            <h2 class=HEADING_M>(t!("lapps.title"))</h2>
+            <div class=(CLUSTER, " ", GAP_XS)>
+                <Button class=SIZE_SMALL appearance=Plain hx_post=(crate::REFRESH_PATH) hx_swap="none">
+                    <span class=(START, " ", ICON)>(fontawesome::solid::ArrowsRotate)</span>
+                    (t!("lapps.refresh"))
+                </Button>
+                <Button class=SIZE_SMALL variant=Brand attrs=(attrs!("data-dialog" = &add_dialog))>
+                    <span class=(START, " ", ICON)>(fontawesome::solid::Plus)</span>
+                    (t!("nav.add_lapp"))
+                </Button>
+            </div>
+        </div>
+        (list(&lapps, &leftover_names, false))
+    });
+}
+
+async fn leftover_names() -> Vec<String> {
+    api::web_data_leftovers().await.unwrap_or_else(|err| {
+        log::error!("Failed to get the window data leftovers: {err}");
+        Vec::new()
+    })
+}
+
+fn list<'a>(lapps: &'a [LappInfo], leftover_names: &'a [String], oob: bool) -> impl Renderable + 'a {
+    rsx! {
+        <div id=LIST_ID class=STACK hx-swap-oob=[oob.then_some("true")]>
+            @if lapps.is_empty() {
+                <p>(t!("lapps.none"))</p>
+            }
+            @for lapp in lapps {
+                (row(lapp))
+            }
+            (leftovers(leftover_names))
+        </div>
+    }
+}
+
+fn row(lapp: &LappInfo) -> impl Renderable + '_ {
+    let manifest = &lapp.manifest_settings;
+    let lapp_page = Page::lapp(&lapp.name).path();
+    let menu_id = format!("row-menu-{}", lapp.name);
+    let update = action_path(&lapp.name, "update");
+    let settings_hint = t!("lapps.settings_hint");
+    let remove_title = t!("remove.button");
+
+    rsx! {
+        <div class=(SPLIT, " ", GAP_S, " lapp-row") data-context-menu=(menu_id.clone())>
+            <div class=(CLUSTER, " ", GAP_S)>
+                (icon(lapp))
+                <a
+                    class=HEADING_M
+                    href=(&lapp_page)
+                    hx-get=(&lapp_page)
+                    hx-target=(nav::PAGE_SELECTOR)
+                    hx-swap="innerHTML"
+                    data-nav=""
+                >
+                    (lapp.title())
+                </a>
+                @if !manifest.application.version.is_empty() {
+                    <span class="lapp-version">(&manifest.application.version)</span>
+                }
+                (status(lapp))
+            </div>
+            <div class=(CLUSTER, " ", GAP_XS)>
+                <Switch
+                    name="value"
+                    value="true"
+                    checked=(lapp.user_settings.enabled())
+                    attrs=(control!(update, r#"{"field":"enabled"}"#))
+                >
+                    (t!("settings.enabled"))
+                </Switch>
+                (action_buttons(lapp))
+                <Button
+                    class=SIZE_SMALL
+                    variant=Neutral
+                    appearance=Plain
+                    attrs=(attrs!("title" = &settings_hint))
+                    hx_get = (Page::lapp(&lapp.name).path())
+                    hx_target = (nav::PAGE_SELECTOR)
+                    hx_swap = "innerHTML"
+                >
+                    <span class=ICON>(fontawesome::solid::Gear)</span>
+                </Button>
+                <Button
+                    class=SIZE_SMALL
+                    variant=Danger
+                    appearance=Plain
+                    attrs=(attrs!("title" = &remove_title, "aria-label" = &remove_title))
+                    hx_post=(remove::info_path(&lapp.name))
+                    hx_target=(remove::BODY_SELECTOR)
+                    hx_swap="innerHTML"
+                >
+                    <span class=ICON>(fontawesome::solid::Trash)</span>
+                </Button>
+                (menu(lapp, menu_id.clone()))
+            </div>
+        </div>
     }
 }
 
@@ -368,134 +533,18 @@ async fn row(
 fn leftovers(names: &[String]) -> impl Renderable + '_ {
     rsx! {
         @if !names.is_empty() {
-            <div class=(STACK, " ", GAP_XS, " lapp")>
+            <div class=(STACK, " ", GAP_XS, " lapp-row")>
                 <strong>(t!("lapps.leftovers"))</strong>
                 <span class="lapp-identity">(t!("lapps.leftovers_note"))</span>
                 @for name in names {
                     <div class=(SPLIT, " ", GAP_S)>
                         <span>(name)</span>
-                        <Button
-                            class=SIZE_SMALL
-                            appearance=Outlined
-                            hx_post=(format!("/lapps/{name}/clean"))
-                            hx_target=LIST_SELECTOR
-                            hx_swap="innerHTML"
-                        >
+                        <Button class=SIZE_SMALL appearance=Outlined hx_post=(action_path(name, "clean")) hx_swap="none">
                             (t!("lapps.clean"))
                         </Button>
                     </div>
                 }
             </div>
         }
-    }
-}
-
-fn list<'a>(lapps: &'a [LappInfo], leftover_names: &'a [String], error: Option<&'a str>) -> impl Renderable + 'a {
-    rsx! {
-        <div class=SPLIT>
-            <h2 class=HEADING_M>(t!("lapps.title"))</h2>
-            <Button class=SIZE_SMALL appearance=Plain hx_get="/lapps" hx_target=LIST_SELECTOR hx_swap="innerHTML">
-                <span class=(START, " ", ICON)>(fontawesome::solid::ArrowsRotate)</span>
-                (t!("lapps.refresh"))
-            </Button>
-        </div>
-        @if let Some(error) = error {
-            (error_callout(error))
-        }
-        @if lapps.is_empty() && error.is_none() {
-            <p>(t!("lapps.none"))</p>
-        }
-        @for lapp in lapps {
-            (item(lapp, false, None))
-        }
-        (leftovers(leftover_names))
-    }
-}
-
-fn item<'a>(lapp: &'a LappInfo, expanded: bool, error: Option<&'a str>) -> impl Renderable + 'a {
-    let manifest = &lapp.manifest_settings;
-    let enabled = lapp.user_settings.enabled();
-    let open = format!("/lapps/{}/open", lapp.name);
-    let tags = manifest.application.tags.as_deref().unwrap_or_default();
-    let open_title = if enabled {
-        t!("lapps.open_hint")
-    } else {
-        t!("lapps.disabled_hint")
-    };
-
-    rsx! {
-        <div id=(row_id(&lapp.name)) class=(STACK, " ", GAP_XS, " lapp")>
-        (errors(&lapp.name, error, false))
-        (stopping(lapp, false))
-        <div class=(SPLIT, " ", GAP_S)>
-            <div class=(STACK, " ", GAP_XS)>
-                <div class=(CLUSTER, " ", GAP_XS)>
-                    <span class=HEADING_L>(lapp.title())</span>
-                    @if !manifest.application.version.is_empty() {
-                        <span class="lapp-version">(&manifest.application.version)</span>
-                    }
-                    (status(lapp, false))
-                </div>
-                @if let Some(description) = &manifest.application.description {
-                    <span class="lapp-description">(description)</span>
-                }
-                (identity(lapp))
-                @if !tags.is_empty() {
-                    <div class=(CLUSTER, " ", GAP_XS)>
-                        @for tag in tags {
-                            <Badge variant=Neutral appearance=Plain pill=true>(tag)</Badge>
-                        }
-                    </div>
-                }
-            </div>
-            <div class=(CLUSTER, " ", GAP_XS)>
-                (stop_button(lapp, false))
-                <Button
-                    class=SIZE_SMALL
-                    variant=Brand
-                    disabled=(!enabled)
-                    attrs=(attrs!("title" = &open_title))
-                    hx_post=(open.as_str())
-                    hx_swap="none"
-                >
-                    (t!("lapps.open"))
-                </Button>
-            </div>
-        </div>
-        (settings::details(lapp, expanded))
-        </div>
-    }
-}
-
-/// What application the lapp is: its id, and its publisher — the name of the manifest with the
-/// fingerprint of the key that proves it, or a mark that nothing does.
-fn identity(lapp: &LappInfo) -> impl Renderable + '_ {
-    let installed = lapp.installed();
-    let publisher = lapp.manifest_settings.application.publisher.as_deref();
-
-    rsx! {
-        <div class=(CLUSTER, " ", GAP_XS, " lapp-identity")>
-            @if let Some(id) = installed.id() {
-                <span class="lapp-id">(id)</span>
-            }
-            @match &lapp.publisher_fingerprint {
-                Some(fingerprint) => {
-                    <span>
-                        (t!("lapps.publisher"))
-                        @if let Some(publisher) = publisher { " " (publisher) }
-                        " " (&fingerprint[..fingerprint.len().min(8)])
-                    </span>
-                }
-                None => {
-                    @if let Some(publisher) = publisher {
-                        <span>(t!("lapps.publisher_unverified", name = publisher))</span>
-                    }
-                    <Badge variant=Warning appearance=Outlined>(t!("lapps.unsigned"))</Badge>
-                }
-            }
-            @if installed.is_id_changed() {
-                <Badge variant=Danger appearance=Outlined>(t!("lapps.id_changed"))</Badge>
-            }
-        </div>
     }
 }

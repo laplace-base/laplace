@@ -1,12 +1,11 @@
-//! Removing a lapp: the button of its settings asks the host what the removal is about, and the
-//! dialog asks the user — with a mark for the data of the default data directory, if there is any,
-//! and a note about the data outside of it, which is never removed.
+//! Removing a lapp: the button of its page or the item of its menu asks the host what the removal
+//! is about, and the dialog asks the user — with a mark for the data of the default data
+//! directory, if there is any, and a note about the data outside of it, which is never removed.
 
 use std::collections::HashMap;
-use std::fmt;
 
 use hypertext::prelude::{GlobalAttributes, HtmxAttributes, hypertext_elements};
-use hypertext::{Renderable, RenderableExt, rsx};
+use hypertext::{Renderable, rsx};
 use laplace_settings::lapp::install::{RemovalInfo, RemovedData, WebDataCleaning};
 use rust_i18n::t;
 use wasm_dom as dom;
@@ -21,9 +20,11 @@ use wingy_hypertext::layout::dialog::{Dialog, DialogBody, DialogHeader};
 use wingy_hypertext::variant::Variant::*;
 use wingy_hypertext_web::layout::dialog::{close_dialog, open_dialog};
 
-use crate::add::refresh_lapps;
-use crate::api;
-use crate::lapps::{ERRORS_ID, error_callout, is_stopping, stopping_prompt, terminate_if_asked};
+use crate::lapps::{is_stopping, stopping_prompt, terminate_if_asked};
+use crate::nav::{self, Page};
+use crate::notifications::Kind;
+use crate::reply::Reply;
+use crate::{api, lapps};
 
 const DIALOG_ID: &str = "remove-lapp";
 const BODY_ID: &str = "remove-lapp-body";
@@ -46,38 +47,26 @@ pub fn dialog() -> impl Renderable {
     }
 }
 
-/// A message for the errors area of the launcher, out of band.
-fn launcher_message(message: impl Renderable) -> String {
-    rsx! {
-        <div id=ERRORS_ID class=STACK hx-swap-oob="true">(message)</div>
-    }
-    .render()
-    .into_inner()
-}
-
-fn failure(name: &str, error: impl fmt::Display) -> String {
-    let error = t!("remove.failed", name = name, error = error);
-    log::error!("{error}");
-    launcher_message(error_callout(&error))
-}
-
 /// Handles the action `path`, if it is one of the removal.
-pub async fn route(path: &str, params: &HashMap<String, String>) -> Option<String> {
+pub async fn route(path: &str, params: &HashMap<String, String>, current: &Page<'_>, reply: &mut Reply) -> bool {
     let dialog = || dom::existing::document().get_element_by_id(DIALOG_ID);
 
     if let Some(name) = path.strip_prefix("/removal/") {
-        return Some(match api::removal_info(name).await {
+        match api::removal_info(name).await {
             Ok(info) => {
                 if let Some(dialog) = dialog() {
                     open_dialog(dialog);
                 }
-                confirmation(&info).render().into_inner()
+                reply.push(confirmation(&info));
             },
-            Err(err) => failure(name, err),
-        });
+            Err(err) => reply.error(t!("remove.failed", name = name, error = err), Some(name)),
+        }
+        return true;
     }
 
-    let name = path.strip_prefix("/remove/")?;
+    let Some(name) = path.strip_prefix("/remove/") else {
+        return false;
+    };
     terminate_if_asked(name, params).await;
     let result = api::remove_lapp(
         name,
@@ -94,43 +83,50 @@ pub async fn route(path: &str, params: &HashMap<String, String>) -> Option<Strin
             .filter(|mark| params.contains_key(*mark))
             .map(|mark| (mark.to_owned(), "true".into()))
             .collect();
-        return Some(
-            stopping_prompt(name, path, &vals, BODY_SELECTOR, "innerHTML")
-                .render()
-                .into_inner(),
-        );
+        reply.push(stopping_prompt(name, path, &vals, BODY_SELECTOR, "innerHTML"));
+        return true;
     }
 
     if let Some(dialog) = dialog() {
         close_dialog(dialog.clone(), dialog);
     }
-    // The lapp is out of the registry even if something of it is left.
-    refresh_lapps();
 
-    Some(match result {
+    match result {
         Ok(removed) => {
+            // The window data that stays is listed under the lapps, to be cleaned later.
+            match removed.web_data {
+                WebDataCleaning::Cleaned => {},
+                WebDataCleaning::Skipped => reply.notify(Kind::Info, t!("remove.web_data_kept", name = name), None),
+                WebDataCleaning::Failed(error) => reply.notify(
+                    Kind::Warning,
+                    t!("remove.web_data_failed", name = name, error = error),
+                    None,
+                ),
+            }
             let message = match removed.data {
                 RemovedData::None => t!("remove.done", name = name),
                 RemovedData::Removed => t!("remove.done_with_data", name = name),
                 RemovedData::Kept(path) => t!("remove.done_data_kept", name = name, path = path.display()),
             };
-            // The window data that stays is listed under the lapps, to be cleaned later.
-            let web_data = match removed.web_data {
-                WebDataCleaning::Cleaned => None,
-                WebDataCleaning::Skipped => Some((Neutral, t!("remove.web_data_kept", name = name))),
-                WebDataCleaning::Failed(error) => {
-                    Some((Warning, t!("remove.web_data_failed", name = name, error = error)))
-                },
-            };
-            launcher_message(rsx! {
-                <Callout variant=Success>(message)</Callout>
-                @if let Some((variant, text)) = &web_data {
-                    <Callout variant=(*variant)>(text)</Callout>
-                }
-            })
+            reply.notify(Kind::Success, message, None);
         },
-        Err(err) => failure(name, err),
-    })
+        Err(err) => reply.error(t!("remove.failed", name = name, error = err), None),
+    }
+
+    // The lapp is out of the registry even if something of it is left: its page is no more, and
+    // the list takes its place.
+    if *current == Page::lapp(name) {
+        let list = Page::Lapps;
+        let mut page = Reply::default();
+        lapps::page(&mut page).await;
+        reply.push_into(nav::PAGE_ID, page);
+        reply.push(nav::nav(&list, true));
+        nav::replace_location(&list);
+    } else {
+        lapps::refresh(current, reply).await;
+    }
+
+    true
 }
 
 /// What is asked of the user: the lapp, its data in the default directory — removed only with the

@@ -85,6 +85,33 @@ impl State {
         }
     }
 
+    /// What the launcher shows of the lapp `entry`, with what is on the disk next to it: whether
+    /// it has a frontend and an icon.
+    pub fn lapp_info(&self, entry: &LappEntry) -> laplace_settings::lapp::LappInfo {
+        self.with_files(entry.info())
+    }
+
+    /// `info` of a lapp with what is on the disk next to it.
+    pub fn with_files(&self, mut info: laplace_settings::lapp::LappInfo) -> laplace_settings::lapp::LappInfo {
+        info.has_frontend = self
+            .assets
+            .root()
+            .join(info.name.as_str())
+            .join(&assets::START_PAGE[1..])
+            .is_file();
+        info.has_icon = self.lapps.icon_path(&info.name).is_file();
+        info
+    }
+
+    /// The registered lapps as the launcher shows them, by name.
+    pub fn lapps_info(&self) -> Vec<laplace_settings::lapp::LappInfo> {
+        self.lapps
+            .lapps()
+            .into_iter()
+            .map(|info| self.with_files(info))
+            .collect()
+    }
+
     /// The response of the scheme of the lapp `lapp_name` to a request of the window
     /// `webview_label`: the frontend of a lapp of the registry or of the launcher to its own
     /// window; the cleaning page to the cleaning window of a name that is no lapp — a removed one,
@@ -99,6 +126,16 @@ impl State {
 
         if let Some(csp) = self.window_csp(lapp_name) {
             if webview_label == lapp_name {
+                // The icons of the lapps are at the origin of the launcher, for its window only.
+                if ReservedLappName::check_launcher(lapp_name)
+                    && let Some(name) = assets::icon_lapp_name(path)
+                {
+                    return match self.lapps.get_entry(name) {
+                        Some(lapp) => assets::icon_response(&self.lapps.icon_path(lapp.name().as_str()), &csp),
+                        None => assets::status(tauri::http::StatusCode::NOT_FOUND),
+                    };
+                }
+
                 if path == webdata::SCRIPT_PATH {
                     return webdata::script(&csp);
                 }
@@ -268,6 +305,7 @@ fn start(lang: Lang, lapps: LappsManager, assets: FsStoredAssets) {
             api::laplace::get_lapps,
             api::laplace::update_lapp,
             api::laplace::open_lapp,
+            api::laplace::start_lapp,
             api::laplace::stop_lapp,
             api::laplace::terminate_lapp,
             api::laplace::inspect_lar,

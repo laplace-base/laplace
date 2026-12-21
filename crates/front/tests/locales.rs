@@ -91,11 +91,22 @@ fn every_language_has_the_keys_of_english() {
 
 #[test]
 fn every_key_of_the_code_is_in_english() {
-    let keys = english();
-    let src = crate_dir().join("src");
+    fn sources(dir: &Path, files: &mut Vec<PathBuf>) {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                sources(&path, files);
+            } else {
+                files.push(path);
+            }
+        }
+    }
 
-    for entry in fs::read_dir(src).unwrap() {
-        let path = entry.unwrap().path();
+    let keys = english();
+    let mut files = Vec::new();
+    sources(&crate_dir().join("src"), &mut files);
+
+    for path in files {
         let code = fs::read_to_string(&path).unwrap();
         for (at, _) in code.match_indices("t!(\"") {
             // `t!`, not the end of another macro such as `format!`.

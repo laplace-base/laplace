@@ -4,19 +4,22 @@
 //! The file never leaves the launcher window but to the host: the form of the dialog asks
 //! `/lar/inspect` when a file is chosen, [`route`] reads the file of the input and hands it to
 //! `inspect_lar`; the buttons of the answer ask `/lar/install`.
+//!
+//! What goes wrong is told in the dialog, which covers the page; an installed lapp closes the
+//! dialog and is told on the page. Both are notifications.
 
 use std::collections::HashMap;
 
 use const_format::concatcp;
 use hypertext::prelude::{GlobalAttributes, HtmxAttributes, hypertext_elements};
-use hypertext::{Renderable, RenderableExt, rsx};
+use hypertext::{Renderable, rsx};
 use laplace_settings::lapp::access::Permission;
 use laplace_settings::lapp::install::{InstallAction, InstallWarning, LarInspection};
 use laplace_settings::lapp::{HttpHosts, LappSide};
 use rust_i18n::t;
 use wasm_bindgen_futures::JsFuture;
 use wasm_dom as dom;
-use web_sys::{Event, HtmlInputElement};
+use web_sys::HtmlInputElement;
 use wingy_hypertext::appearance::Appearance::*;
 use wingy_hypertext::attributes::CommonAttributeSetters;
 use wingy_hypertext::class::{CLUSTER, GAP_S, GAP_XS, HEADING_S, SIZE_SMALL, SPLIT, STACK};
@@ -29,7 +32,11 @@ use wingy_hypertext::component::input::Input;
 use wingy_hypertext::htmx::HtmxSetters;
 use wingy_hypertext::layout::dialog::{Dialog, DialogBody, DialogHeader};
 use wingy_hypertext::variant::Variant::*;
+use wingy_hypertext_web::layout::dialog::close_dialog;
 
+use crate::nav::Page;
+use crate::notifications::{self, Kind};
+use crate::reply::Reply;
 use crate::{api, lapps, settings};
 
 /// The dialog; `data-dialog="open add-lapp"` on an element opens it.
@@ -71,16 +78,16 @@ fn file_form(oob: bool) -> impl Renderable {
 }
 
 /// Handles the action `path`, if it is one of the dialog.
-pub async fn route(path: &str, params: &HashMap<String, String>) -> Option<String> {
-    let html = match path {
+pub async fn route(path: &str, params: &HashMap<String, String>, current: &Page<'_>, reply: &mut Reply) -> bool {
+    match path {
         "/lar/inspect" => match chosen_file().await {
             Ok(Some((name, content))) => match api::inspect_lar(&name, &content).await {
-                Ok(inspection) => inspection_view(&inspection).render().into_inner(),
-                Err(err) => failure(&t!("add.inspect_failed", error = err)).render().into_inner(),
+                Ok(inspection) => reply.push(inspection_view(&inspection)),
+                Err(err) => reply.push(failure(&t!("add.inspect_failed", error = err))),
             },
             // The file is taken back: nothing to show.
-            Ok(None) => String::new(),
-            Err(err) => failure(&t!("add.inspect_failed", error = err)).render().into_inner(),
+            Ok(None) => {},
+            Err(err) => reply.push(failure(&t!("add.inspect_failed", error = err))),
         },
         "/lar/install" => {
             let param = |key: &str| params.get(key).cloned().unwrap_or_default();
@@ -103,42 +110,37 @@ pub async fn route(path: &str, params: &HashMap<String, String>) -> Option<Strin
                         .into_iter()
                         .filter_map(|key| Some((key.to_owned(), params.get(key)?.as_str().into())))
                         .collect();
-                    lapps::stopping_prompt(&name, path, &vals, RESULT_SELECTOR, "innerHTML")
-                        .render()
-                        .into_inner()
+                    reply.push(lapps::stopping_prompt(&name, path, &vals, RESULT_SELECTOR, "innerHTML"));
                 },
+                // The dialog is done with: the archive is spent, and the result is told on the page.
                 Ok(lapp) => {
-                    refresh_lapps();
                     let message = match action {
                         InstallAction::Update(_) => t!("add.updated", name = lapp.name),
                         InstallAction::New(_) => t!("add.installed", name = lapp.name),
                     };
-                    rsx! {
-                        <Callout variant=Success>(message)</Callout>
-                        (file_form(true))
+                    reply.notify(Kind::Success, message, Some(lapp.name.as_str()));
+                    reply.push(file_form(true));
+                    if let Some(dialog) = dom::existing::document().get_element_by_id(DIALOG_ID) {
+                        close_dialog(dialog.clone(), dialog);
                     }
-                    .render()
-                    .into_inner()
+                    lapps::refresh(current, reply).await;
                 },
-                Err(err) => rsx! {
-                    (failure(&t!("add.install_failed", error = err)))
-                    (file_form(true))
-                }
-                .render()
-                .into_inner(),
+                Err(err) => {
+                    reply.push(failure(&t!("add.install_failed", error = err)));
+                    reply.push(file_form(true));
+                },
             }
         },
-        _ => return None,
-    };
+        _ => return false,
+    }
 
-    Some(html)
+    true
 }
 
+/// A failure, told in the dialog.
 fn failure(error: &str) -> impl Renderable + '_ {
     log::error!("{error}");
-    rsx! {
-        <Callout variant=Danger>(error)</Callout>
-    }
+    notifications::notify(Kind::Error, error, None)
 }
 
 /// The name and the content of the file chosen in the dialog, if one is.
@@ -153,13 +155,6 @@ async fn chosen_file() -> Result<Option<(String, Vec<u8>)>, String> {
 
     let buffer = JsFuture::from(file.array_buffer()).await.map_err(js_error)?;
     Ok(Some((file.name(), js_sys::Uint8Array::new(&buffer).to_vec())))
-}
-
-/// Tells the list of the lapps to load anew.
-pub fn refresh_lapps() {
-    if let (Some(body), Ok(event)) = (dom::existing::document().body(), Event::new("refresh-lapps")) {
-        body.dispatch_event(&event).ok();
-    }
 }
 
 fn warnings(warnings: &[InstallWarning]) -> impl Renderable + '_ {

@@ -50,7 +50,7 @@ fn reject(err: impl Display) -> String {
 #[tauri::command]
 pub fn get_lapps(webview_window: WebviewWindow, state: tauri::State<State>) -> Result<Vec<LappInfo>, String> {
     require_launcher(webview_window.label(), "get_lapps").map_err(reject)?;
-    Ok(state.lapps.lapps())
+    Ok(state.lapps_info())
 }
 
 /// Writes the user settings file and stops the backend if the change needs it. The lapp whose
@@ -62,8 +62,9 @@ pub async fn update_lapp(
     query: UpdateQuery,
 ) -> Result<LappInfo, String> {
     require_launcher(webview_window.label(), "update_lapp").map_err(reject)?;
-    let (lapp, updated) = app.state::<State>().lapps.update_lapp(query).await.map_err(reject)?;
-    let lapp_info = lapp.info();
+    let state = app.state::<State>();
+    let (lapp, updated) = state.lapps.update_lapp(query).await.map_err(reject)?;
+    let lapp_info = state.lapp_info(&lapp);
 
     // The policy of a page is fixed when it loads, so an open window takes the new one on reload.
     let changes_csp = updated.changes_hosts_of(LappSide::Front)
@@ -195,7 +196,7 @@ pub async fn install_lar(
     if matches!(installed, Err(LappError::Stopping(_))) {
         *state.pending_lar.lock().unwrap_or_else(|err| err.into_inner()) = Some(pending);
     }
-    let info = installed.map_err(reject)?;
+    let info = state.with_files(installed.map_err(reject)?);
 
     match action {
         InstallAction::New(name) => crate::register_lapp_scheme(&app, &name).map_err(reject)?,
@@ -363,16 +364,28 @@ pub async fn clean_web_data(app: AppHandle, webview_window: WebviewWindow, name:
 #[tauri::command]
 pub async fn stop_lapp(app: AppHandle, webview_window: WebviewWindow, name: String) -> Result<LappInfo, String> {
     require_launcher(webview_window.label(), "stop_lapp").map_err(reject)?;
-    let lapp = app.state::<State>().lapps.stop_lapp(&name).await.map_err(reject)?;
-    Ok(lapp.info())
+    let state = app.state::<State>();
+    let lapp = state.lapps.stop_lapp(&name).await.map_err(reject)?;
+    Ok(state.lapp_info(&lapp))
+}
+
+/// Starts the backend of the lapp `name`, if it is not running: a lapp without a frontend has no
+/// window whose requests would start it.
+#[tauri::command]
+pub async fn start_lapp(app: AppHandle, webview_window: WebviewWindow, name: String) -> Result<LappInfo, String> {
+    require_launcher(webview_window.label(), "start_lapp").map_err(reject)?;
+    let state = app.state::<State>();
+    let lapp = state.lapps.start_lapp(&name).await.map_err(reject)?;
+    Ok(state.lapp_info(&lapp))
 }
 
 /// Stops the backend of the lapp `name` at once, interrupting its call in progress.
 #[tauri::command]
 pub async fn terminate_lapp(app: AppHandle, webview_window: WebviewWindow, name: String) -> Result<LappInfo, String> {
     require_launcher(webview_window.label(), "terminate_lapp").map_err(reject)?;
-    let lapp = app.state::<State>().lapps.terminate_lapp(&name).await.map_err(reject)?;
-    Ok(lapp.info())
+    let state = app.state::<State>();
+    let lapp = state.lapps.terminate_lapp(&name).await.map_err(reject)?;
+    Ok(state.lapp_info(&lapp))
 }
 
 /// Async, since building a window in a synchronous command deadlocks on Windows.
@@ -508,6 +521,7 @@ mod tests {
         assert!(require_launcher(ReservedLappName::LAUNCHER, "get_lapps").is_ok());
 
         assert!(require_launcher("echo", "stop_lapp").is_err());
+        assert!(require_launcher("echo", "start_lapp").is_err());
         assert!(require_launcher("echo", "terminate_lapp").is_err());
         assert!(require_launcher("echo", "set_lang").is_err());
         assert!(require_launcher("echo", "inspect_lar").is_err());

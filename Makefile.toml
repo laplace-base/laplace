@@ -130,11 +130,15 @@ dependencies = ["copy-static", "deploy-manifest"]
 ## --------------
 
 [tasks.deploy-manifest]
-description = "Copy the lapp manifest into the lapp directory, which every lapp has, with a backend or not"
+description = "Copy the lapp manifest and its icon, if it has one, into the lapp directory, which every lapp has, with a backend or not"
 script_runner = "@duckscript"
 script = '''
 if not eq ${APP_NAME} "laplace"
     cp examples/${APP_NAME}/manifest.toml ${BACK_OUTPUT_DIR}/${APP_NAME}/manifest.toml
+    has_icon = is_file examples/${APP_NAME}/icon.png
+    if ${has_icon}
+        cp examples/${APP_NAME}/icon.png ${BACK_OUTPUT_DIR}/${APP_NAME}/icon.png
+    end
 end
 '''
 

@@ -1340,6 +1340,14 @@ pub struct LappInfo {
     /// The fingerprint of the key of the publisher, for show; none for an unsigned lapp.
     #[serde(default)]
     pub publisher_fingerprint: Option<String>,
+
+    /// Whether the lapp has a frontend: a window can be opened for it.
+    #[serde(default)]
+    pub has_frontend: bool,
+
+    /// Whether the lapp has an icon, `icon.png` next to its manifest.
+    #[serde(default)]
+    pub has_icon: bool,
 }
 
 impl LappInfo {

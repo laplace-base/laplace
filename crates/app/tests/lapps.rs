@@ -1524,6 +1524,111 @@ async fn stop_lapp_stops_the_backend_and_keeps_the_decisions() {
 }
 
 #[tokio::test]
+async fn launcher_is_told_of_the_frontend_and_the_icon_of_a_lapp() {
+    let fixture = Fixture::new("files")
+        .lapp("full", MANIFEST, true, None)
+        .lapp("bare", MANIFEST, true, None);
+    let front = fixture.front_root().join("full");
+    fs::create_dir_all(&front).unwrap();
+    fs::write(front.join("index.html"), "full").unwrap();
+    fs::write(fixture.settings().back_root.join("full/icon.png"), "png").unwrap();
+    // A frontend without a start page opens no window, and an icon is not a directory.
+    fs::create_dir_all(fixture.front_root().join("bare")).unwrap();
+    fs::create_dir_all(fixture.settings().back_root.join("bare/icon.png")).unwrap();
+    let state = fixture.state();
+
+    let lapps = state.lapps_info();
+    let [bare, full] = lapps.as_slice() else {
+        panic!("{lapps:?}");
+    };
+    assert!(full.has_frontend && full.has_icon);
+    assert!(!bare.has_frontend && !bare.has_icon);
+
+    let info = state.lapp_info(&state.lapps.get_entry("full").unwrap());
+    assert!(info.has_frontend && info.has_icon && info.has_backend);
+}
+
+#[tokio::test]
+async fn backend_is_started_without_a_window() {
+    let fixture = Fixture::new("start")
+        .lapp("echo", MANIFEST, true, None)
+        .lapp("front-only", MANIFEST, false, None)
+        .lapp("off", MANIFEST, true, Some("[application]\nenabled = false\n"));
+    let state = fixture.state();
+    assert!(!state.lapps.is_running("echo"));
+
+    let started = state.lapps.start_lapp("echo").await.unwrap();
+    assert!(started.is_running() && state.lapps.is_running("echo"));
+    assert_eq!(started.info().back_state, BackState::Running);
+    // Started again, it is the same instance.
+    assert!(state.lapps.start_lapp("echo").await.unwrap().is_running());
+
+    assert!(matches!(
+        state.lapps.start_lapp("front-only").await,
+        Err(LappError::NoBackend(_))
+    ));
+    assert!(matches!(
+        state.lapps.start_lapp("off").await,
+        Err(LappError::NotEnabled(_))
+    ));
+    assert!(!state.lapps.is_running("off"));
+    assert!(matches!(
+        state.lapps.start_lapp("missing").await,
+        Err(LappError::NotFound(_))
+    ));
+}
+
+#[tokio::test]
+async fn icons_of_the_lapps_are_served_to_the_launcher_window_only() {
+    use tauri::http::{Request, StatusCode};
+
+    let fixture = Fixture::new("icons")
+        .lapp("echo", MANIFEST, true, None)
+        .lapp("plain", MANIFEST, false, None);
+    let back_root = &fixture.settings().back_root;
+    fs::write(back_root.join("echo/icon.png"), "icon").unwrap();
+    fs::write(back_root.join("secret.png"), "secret").unwrap();
+    let launcher_front = fixture.front_root().join("laplace");
+    fs::create_dir_all(&launcher_front).unwrap();
+    fs::write(launcher_front.join("index.html"), "launcher").unwrap();
+    let state = fixture.state();
+
+    let get = |scheme: &str, window: &str, path: &str| {
+        let request = Request::get(format!("lapp-{scheme}://localhost{path}"))
+            .body(Vec::new())
+            .unwrap();
+        state.asset_response(scheme, window, &request)
+    };
+
+    let icon = get("laplace", "laplace", "/.laplace/icons/echo.png");
+    assert_eq!(icon.status(), StatusCode::OK);
+    assert_eq!(icon.body(), b"icon");
+    assert_eq!(icon.headers()["Content-Type"], "image/png");
+    assert_eq!(icon.headers()["X-Content-Type-Options"], "nosniff");
+
+    // No icon, no such lapp, and no other file by the name of a lapp.
+    for missing in [
+        "/.laplace/icons/plain.png",
+        "/.laplace/icons/missing.png",
+        "/.laplace/icons/..%2Fsecret.png",
+        "/.laplace/icons/../secret.png",
+        "/.laplace/icons/echo/icon.png",
+        "/.laplace/icons/.png",
+    ] {
+        assert_ne!(get("laplace", "laplace", missing).status(), StatusCode::OK, "{missing}");
+    }
+
+    // Neither to the window of a lapp, nor through the scheme of one.
+    assert_eq!(
+        get("laplace", "echo", "/.laplace/icons/echo.png").status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_ne!(get("echo", "echo", "/.laplace/icons/echo.png").status(), StatusCode::OK);
+    assert_eq!(get("echo", "laplace", "/icon.png").status(), StatusCode::FORBIDDEN);
+    assert_eq!(get("echo", "laplace", "/index.html").status(), StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
 async fn back_hosts_change_stops_the_backend() {
     let manifest = "[application]\ntitle = \"Test\"\n\n[required.permissions]\nfront = [\"invoke_back\"]\nback = \
                     [\"http\"]\n\n[required.network.http.back]\nhosts = [\"api.org\"]\n";

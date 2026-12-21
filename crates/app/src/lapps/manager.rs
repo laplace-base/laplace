@@ -1,3 +1,4 @@
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 use std::{fs, thread};
@@ -237,6 +238,22 @@ impl LappsManager {
         } else {
             Err(LappError::NotEnabled(lapp.name()))
         }
+    }
+
+    /// The icon of the lapp `name`: a file next to its manifest, if the lapp has one.
+    pub fn icon_path(&self, name: &str) -> PathBuf {
+        self.settings.back_root.join(name).join(laplace_lar::ICON_FILE)
+    }
+
+    /// Starts the backend of the lapp `name`, if it is not running: for a lapp without a window,
+    /// whose backend no request of a frontend would start.
+    pub async fn start_lapp(&self, name: &str) -> LappResult<Arc<LappEntry>> {
+        let lapp = self.existing(name)?;
+        if !lapp.lapp().user_settings_read().enabled() {
+            return Err(LappError::NotEnabled(lapp.name()));
+        }
+        lapp.back()?.start().await?;
+        Ok(lapp)
     }
 
     /// Stops the backend of the lapp `name` and starts it anew.

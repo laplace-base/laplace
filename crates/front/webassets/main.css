@@ -18,8 +18,8 @@
   --line-length-none: none;
 }
 
-/* No scroll anchoring: a changed setting replaces the whole row of its lapp, and a webview that
- * anchors (Android's does) then holds on to something below the row, which scrolls the list away. */
+/* No scroll anchoring: a changed setting replaces its section of the settings, and a webview that
+ * anchors (Android's does) then holds on to something below it, which scrolls the page away. */
 body {
   overflow-anchor: none;
 }
@@ -35,9 +35,141 @@ body {
   margin-inline: auto;
 }
 
-.lapp {
-  padding-block: var(--wa-space-s);
-  border-block-end: var(--wa-border-width-s) solid var(--wa-color-surface-border);
+@media (max-width: 40rem) {
+  .main-content {
+    padding: var(--wa-space-m);
+  }
+}
+
+/* The messages above the page: no gap when there are none */
+#notices:empty {
+  display: none;
+}
+
+#notices {
+  margin-block-end: var(--wa-space-m);
+}
+
+.notice-text {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+/* The drawer with the pages */
+.nav-item {
+  justify-content: flex-start;
+  inline-size: 100%;
+}
+
+/* The dashboard: the tiles of the lapps, two or three in a row on a phone */
+.dashboard {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(6.5rem, 1fr));
+  gap: var(--wa-space-m);
+}
+
+.dashboard > p {
+  grid-column: 1 / -1;
+}
+
+.tile {
+  position: relative;
+  border: var(--wa-border-width-s) solid var(--wa-color-surface-border);
+  border-radius: var(--wa-border-radius-l);
+  background: var(--wa-color-surface-raised);
+}
+
+.tile.context-menu-open,
+.lapp-row.context-menu-open {
+  border-color: var(--wa-color-brand-border-loud);
+}
+
+/* The pressable part of a tile is a plain block, whether it is a button or not */
+.tile-open {
+  all: unset;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--wa-space-xs);
+  inline-size: 100%;
+  block-size: 100%;
+  padding: var(--wa-space-m) var(--wa-space-xs) var(--wa-space-s);
+  border-radius: inherit;
+  text-align: center;
+}
+
+button.tile-open {
+  cursor: pointer;
+}
+
+button.tile-open:hover {
+  background: var(--wa-color-neutral-fill-quiet);
+}
+
+button.tile-open:focus-visible {
+  outline: var(--wa-focus-ring);
+  outline-offset: var(--wa-focus-ring-offset);
+}
+
+.tile-disabled .tile-open {
+  opacity: 0.5;
+}
+
+.tile-title {
+  max-inline-size: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: var(--wa-font-weight-semibold);
+}
+
+/* A tile is as tall with a status as without one */
+.tile-status {
+  min-block-size: 1.75em;
+}
+
+.tile .lapp-icon {
+  inline-size: 4rem;
+  block-size: 4rem;
+  font-size: 3rem;
+}
+
+.tile .lapp-menu-button {
+  position: absolute;
+  inset-block-start: var(--wa-space-2xs);
+  inset-inline-end: var(--wa-space-2xs);
+}
+
+/* The icon of a lapp: its own image fitted into a square, or the one of a lapp without any */
+.lapp-icon {
+  flex: none;
+  inline-size: 2rem;
+  block-size: 2rem;
+  object-fit: contain;
+}
+
+.lapp-icon-none {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--wa-color-text-quiet);
+  font-size: 1.5rem;
+}
+
+.lapp-row {
+  padding: var(--wa-space-s);
+  border: var(--wa-border-width-s) solid transparent;
+  border-block-end-color: var(--wa-color-surface-border);
+}
+
+.lapp-row a {
+  color: inherit;
+  text-decoration: none;
+}
+
+.lapp-row a:hover {
+  text-decoration: underline;
 }
 
 .lapp-version,
@@ -45,12 +177,13 @@ body {
   color: var(--wa-color-text-quiet);
 }
 
-.lapp-action-hidden {
-  visibility: hidden;
-}
-
 .lapp-settings {
   padding-bottom: var(--wa-space-s);
+}
+
+/* A section with nothing to decide takes no room */
+.lapp-settings-section:empty {
+  display: none;
 }
 
 .lapp-settings-label {
@@ -74,4 +207,15 @@ body {
 .add-lapp-list {
   margin: 0;
   padding-inline-start: var(--wa-space-l);
+}
+
+/* The log of the notifications */
+.notice-entry {
+  padding-block: var(--wa-space-xs);
+  border-block-end: var(--wa-border-width-s) solid var(--wa-color-surface-border);
+}
+
+.notice-time {
+  color: var(--wa-color-text-quiet);
+  font-size: var(--wa-font-size-s);
 }

@@ -24,6 +24,43 @@ pub fn lapp_scheme(lapp_name: &str) -> String {
 /// The path of the start page of a lapp in its origin.
 pub const START_PAGE: &str = "/index.html";
 
+/// Where the launcher gets the icons of the lapps, in its own origin: `<prefix><name>.png`.
+pub const ICONS_PATH: &str = "/.laplace/icons/";
+
+/// An icon that is larger is not served.
+pub const ICON_MAX_SIZE: u64 = 1024 * 1024;
+
+/// The name of the lapp whose icon the URL `path` of the launcher origin asks for.
+pub fn icon_lapp_name(path: &str) -> Option<&str> {
+    path.strip_prefix(ICONS_PATH)?.strip_suffix(".png")
+}
+
+/// The icon file `path` of a lapp for the launcher. The file is of the author of the lapp: it goes
+/// out as a PNG image whatever is in it, and the webview is told not to guess otherwise.
+pub fn icon_response(path: &Path, csp: &str) -> Response<Vec<u8>> {
+    let content = fs::metadata(path)
+        .ok()
+        .filter(|metadata| {
+            let fits = metadata.len() <= ICON_MAX_SIZE;
+            if !fits {
+                log::warn!("Icon '{}' is larger than {ICON_MAX_SIZE} bytes", path.display());
+            }
+            fits
+        })
+        .and_then(|_| fs::read(path).ok());
+
+    match content {
+        Some(content) => Response::builder()
+            .header(header::CONTENT_TYPE, "image/png")
+            .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+            .header(header::CONTENT_SECURITY_POLICY, csp)
+            .header(header::CACHE_CONTROL, "no-cache")
+            .body(content)
+            .expect("the response is valid"),
+        None => status(StatusCode::NOT_FOUND),
+    }
+}
+
 /// The URL of the start page of the lapp `lapp_name`: the origin tells the lapp, the path is within
 /// its frontend.
 pub fn lapp_url(lapp_name: &str) -> Url {
@@ -83,6 +120,9 @@ impl FsStoredAssets {
     /// Only the window of the lapp itself gets anything: its own frontend at the root of its origin,
     /// `<root>/<lapp_name>/<path>`, and the shared `vendor` assets at `/vendor/`, `<root>/vendor/`.
     /// Every file goes out with the `Content-Security-Policy` `csp` of the window.
+    ///
+    /// The launcher routes its pages by itself: its window gets its start page at `/` and at every
+    /// path that is no file and has no extension — a page, not a file that is missing.
     pub fn respond(
         &self,
         lapp_name: &str,
@@ -90,24 +130,40 @@ impl FsStoredAssets {
         request: &Request<Vec<u8>>,
         csp: &str,
     ) -> Response<Vec<u8>> {
-        let path = request.uri().path();
-        let decoded_path = decode(path);
-        let file_path = (webview_label == lapp_name)
-            .then(|| self.file_path(lapp_name, &decoded_path))
-            .flatten();
+        let decoded_path = decode(request.uri().path());
+        let is_own = webview_label == lapp_name;
+        let routes_pages = is_own && ReservedLappName::check_launcher(lapp_name);
+        let path = if routes_pages && decoded_path == "/" {
+            START_PAGE
+        } else {
+            &*decoded_path
+        };
+
+        let file_path = is_own.then(|| self.file_path(lapp_name, path)).flatten();
         let Some(file_path) = file_path else {
             log::warn!("Window '{webview_label}' is denied the asset '{}'", request.uri());
             return status(StatusCode::FORBIDDEN);
         };
 
-        match fs::read(&file_path) {
-            Ok(content) => Response::builder()
+        let file = |content: Vec<u8>, path: &str| {
+            Response::builder()
                 .header(header::CONTENT_TYPE, MimeType::parse(&content, path))
                 .header(header::CONTENT_SECURITY_POLICY, csp)
                 // The files change with an update of the lapp: the webview asks for them anew.
                 .header(header::CACHE_CONTROL, "no-cache")
                 .body(content)
-                .expect("the response is valid"),
+                .expect("the response is valid")
+        };
+        let is_page = routes_pages && Path::new(path).extension().is_none();
+        let read = fs::read(&file_path).map(|content| (content, path)).or_else(|err| {
+            match self.file_path(lapp_name, START_PAGE) {
+                Some(start_page) if is_page => fs::read(start_page).map(|content| (content, START_PAGE)),
+                _ => Err(err),
+            }
+        });
+
+        match read {
+            Ok((content, path)) => file(content, path),
             Err(err) => {
                 // The webview asks for the icon of every page by itself: a lapp without one is fine.
                 let level = if path == "/favicon.ico" && err.kind() == io::ErrorKind::NotFound {
@@ -278,6 +334,101 @@ mod tests {
             get("echo", "lapp-echo://localhost/missing.js").status(),
             StatusCode::NOT_FOUND
         );
+
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn launcher_window_gets_its_start_page_at_the_paths_of_its_pages() {
+        let dir = temp_dir("pages");
+        let assets_root = dir.join("front");
+        for (file, content) in [
+            ("laplace/index.html", "launcher"),
+            ("laplace/main.js", "main()"),
+            ("echo/index.html", "echo"),
+        ] {
+            let path = assets_root.join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, content).unwrap();
+        }
+        fs::write(dir.join("secret.toml"), "secret").unwrap();
+        let assets = FsStoredAssets::new(&assets_root);
+
+        let get = |lapp: &str, window: &str, path: &str| {
+            let request = Request::get(format!("lapp-{lapp}://localhost{path}"))
+                .body(Vec::new())
+                .unwrap();
+            assets.respond(lapp, window, &request, "default-src 'none'")
+        };
+
+        for page in [
+            "/",
+            "/lapps",
+            "/lapps/echo",
+            "/notifications",
+            "/settings",
+            "/no/such/page",
+        ] {
+            let response = get("laplace", "laplace", page);
+            assert_eq!(response.status(), StatusCode::OK, "{page}");
+            assert_eq!(response.body(), b"launcher", "{page}");
+            assert_eq!(response.headers()[header::CONTENT_TYPE], "text/html", "{page}");
+        }
+        assert_eq!(get("laplace", "laplace", "/main.js").body(), b"main()");
+
+        // A file that is missing is not a page, and nothing leads out of the frontend.
+        for missing in ["/dist/missing.js", "/missing.css", "/lapps/echo.png"] {
+            assert_eq!(
+                get("laplace", "laplace", missing).status(),
+                StatusCode::NOT_FOUND,
+                "{missing}"
+            );
+        }
+        for outside in ["/..%2Fsecret.toml", "/lapps/..%2F..%2F..%2Fsecret.toml"] {
+            assert_eq!(
+                get("laplace", "laplace", outside).status(),
+                StatusCode::FORBIDDEN,
+                "{outside}"
+            );
+        }
+
+        // Only the launcher routes pages, and only for its own window.
+        for page in ["/", "/lapps"] {
+            assert_ne!(get("echo", "echo", page).status(), StatusCode::OK, "{page}");
+            assert_eq!(get("laplace", "echo", page).status(), StatusCode::FORBIDDEN, "{page}");
+        }
+        assert_eq!(get("echo", "echo", "/lapps").status(), StatusCode::NOT_FOUND);
+
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn icon_goes_out_as_a_png_image_whatever_it_is() {
+        let dir = temp_dir("icon");
+        fs::create_dir_all(&dir).unwrap();
+        let icon = dir.join("icon.png");
+        fs::write(&icon, "<svg onload=\"alert(1)\"/>").unwrap();
+
+        let response = icon_response(&icon, "default-src 'none'");
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()[header::CONTENT_TYPE], "image/png");
+        assert_eq!(response.headers()[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+        assert_eq!(
+            response.headers()[header::CONTENT_SECURITY_POLICY],
+            "default-src 'none'"
+        );
+
+        fs::write(&icon, vec![0; ICON_MAX_SIZE as usize + 1]).unwrap();
+        assert_eq!(icon_response(&icon, "").status(), StatusCode::NOT_FOUND);
+        assert_eq!(
+            icon_response(&dir.join("missing.png"), "").status(),
+            StatusCode::NOT_FOUND
+        );
+
+        assert_eq!(icon_lapp_name("/.laplace/icons/echo.png"), Some("echo"));
+        for not_an_icon in ["/.laplace/icons/echo", "/icons/echo.png", "/.laplace/clean.js"] {
+            assert_eq!(icon_lapp_name(not_an_icon), None, "{not_an_icon}");
+        }
 
         fs::remove_dir_all(dir).unwrap();
     }

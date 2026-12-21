@@ -4,6 +4,7 @@
 //! back/**                the directory of the lapp backends, as it is deployed:
 //!   back/manifest.toml   the manifest of the lapp
 //!   back/back.wasm       its backend, if it has one
+//!   back/icon.png        its icon, if it has one
 //! front/**               its frontend
 //! signature.toml         the signature of its author, if it is signed
 //! ```
@@ -33,6 +34,9 @@ pub const SIGNATURE: &str = "signature.toml";
 /// The backend file in the back directory of a lapp, in the archive and deployed: the name the host
 /// looks for, the same for every lapp.
 pub const BACK_FILE: &str = "back.wasm";
+
+/// The icon of the lapp in its back directory, next to the manifest, if it has one.
+pub const ICON_FILE: &str = "icon.png";
 
 const ALGORITHM: &str = "ed25519";
 
@@ -213,7 +217,7 @@ impl Lar {
             add_dir(&mut lar.files, FRONT, front_dir, front_dir, warn)?;
         }
         for (path, _) in lar.back() {
-            if !matches!(path, "manifest.toml" | BACK_FILE) {
+            if !matches!(path, "manifest.toml" | BACK_FILE | ICON_FILE) {
                 warn(format!(
                     "'{BACK}{path}' is packed, though a lapp is not known to have it"
                 ));

@@ -292,3 +292,17 @@
 .dropdown-item:dir(rtl) > .submenu-icon {
   transform: scaleX(-1);
 }
+
+/* The area of a context menu: a long press on it asks for the menu, so it
+ * brings up neither the callout of a link or an image nor, where a finger is
+ * the pointer, a text selection. */
+[data-context-menu] {
+  -webkit-touch-callout: none;
+}
+
+@media (pointer: coarse) {
+  [data-context-menu] {
+    user-select: none;
+    -webkit-user-select: none;
+  }
+}

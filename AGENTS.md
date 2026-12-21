@@ -24,7 +24,7 @@ lapp's `handler.handle`. The Tauri window *label* is the lapp name — that is h
 | Path | Crate | Role |
 | --- | --- | --- |
 | `crates/app` | `laplace-app` | Tauri host: CLI, settings load, wasmtime lapp manager, Tauri commands, asset provider |
-| `crates/front` | `laplace-front` | The Laplace launcher UI, compiled to wasm: the lapps of `get_lapps` (`laplace-settings` without `io`), opened and stopped through htmx requests its async `route` answers; strings: English built in (`crates/front/locales/en.toml`, `rust-i18n`), other languages loaded at run time from `crates/front/webassets/locales/<lang>.toml` listed in its `index.toml` — a new language needs no rebuild; `tests/locales.rs` checks every language has exactly the keys of English, the index lists every file and every `t!("…")` key exists |
+| `crates/front` | `laplace-front` | The Laplace launcher UI, compiled to wasm (`laplace-settings` without `io`). Pages are client paths (`nav.rs`, `Page`): `/` dashboard of lapp tiles (`dashboard.rs`), `/lapps` list (`lapps.rs`), `/lapps/<name>` lapp page with the user decisions (`lapp.rs`, `settings.rs`), `/notifications` (`notifications.rs`), `/settings` (`launcher.rs`), reached through a wingy `Drawer`; the path is in the window history (`data-nav` → `history.pushState` in `main.js`, not htmx history) and the host answers any launcher page path with `index.html`. Everything is an htmx request the async `route` answers with a `Reply` (`reply.rs`): actions use `hx-swap="none"` and bring what changed out of band (`lapps::refresh`, one `settings::Section` on the lapp page). Whatever is told to the user goes through `Reply::notify` / `notifications::notify` — a closable Callout in `#notices` plus an entry of the log in `localStorage` (`notifications/log.rs`, pure logic over a `Storage` trait, tested on the host); do not render messages any other way. The lapp menu (`lapps::menu`) is a wingy `Dropdown` that is also the context menu of its tile or row (`data-context-menu`). Unit tests (`src/tests.rs`, `nav.rs`, `notifications/log.rs`) render markup on the host — there is no browser in CI. Strings: English built in (`crates/front/locales/en.toml`, `rust-i18n`), other languages loaded at run time from `crates/front/webassets/locales/<lang>.toml` listed in its `index.toml` — a new language needs no rebuild; `tests/locales.rs` checks every language has exactly the keys of English, the index lists every file and every `t!("…")` key exists |
 | `crates/settings` | `laplace-settings` | `Laplace.toml` (platform), lapp `manifest.toml` and user decision schemas, shared by host and front; file IO behind the `io` feature |
 | `crates/lar` | `laplace-lar` | The lapp archive `.lar` (`docs/lar.md`): reading with checks and limits, ed25519 signing and verifying, unpacking; the `lar` binary (feature `cli`, which alone needs `clap`) makes a key, packs a deployed lapp (`cargo make -e APP_NAME=<name> lar`, key from `LAPLACE_LAR_KEY`) and verifies an archive |
 
@@ -83,7 +83,9 @@ copy to `lapps/back/<APP_NAME>/back.wasm`; the front goes to `lapps/front/<APP_N
 (`wasm-bindgen --out-name front`, through `target/dist/<APP_NAME>/`). No file name has the lapp name
 in it, so a lapp works under any name. Both `front` and `back` also run `deploy-manifest`, which
 copies the lapp manifest `examples/<APP_NAME>/manifest.toml` to `lapps/back/<APP_NAME>/manifest.toml` —
-every lapp has that directory, with a backend or not.
+every lapp has that directory, with a backend or not — and, next to it, `examples/<APP_NAME>/icon.png` if
+the lapp has one: the icon the launcher shows (served to the launcher window only, at
+`/.laplace/icons/<name>.png` of its own origin; `LappInfo::has_icon`).
 
 CI (`.github/workflows/ci.yml`) runs only `cargo make lint` and `cargo make test`.
 
@@ -291,7 +293,8 @@ need its own way to unpack the bundle.
   every registered lapp and of the launcher; its handler (`FsStoredAssets::respond`) reads from
   `platform.frontend_assets_root` and answers only the window of that lapp, its frontend from the root of
   its origin (`/<path>` is `<root>/<name>/<path>`) and the shared `/vendor/**`, never outside of
-  them. There is no lapp name in paths: the API of a lapp is `/api/...` and a frontend uses paths from
+  them. The launcher window alone also gets its `index.html` at `/` and at any path without an
+  extension that is no file (its pages are client-routed), and the lapp icons at `/.laplace/icons/<name>.png`. There is no lapp name in paths: the API of a lapp is `/api/...` and a frontend uses paths from
   the root (`/dist/…`, `/api`), so a lapp works under any name (`tests/fronts.rs` checks the examples).
   A lapp registered after startup would have no scheme until a restart. A lapp window navigates only within
   its own frontend (`on_navigation`, `assets::is_navigation_allowed`) and opens no new windows
@@ -341,8 +344,6 @@ branches in the workspace `Cargo.toml`.
   and `android-assets` ships the same files as package assets.
 - `laplace-app` does not compile while `lapps/front/` is missing — `generate_context!` requires
   `frontend-dist` to exist; CI creates it empty.
-- `crates/front/src/lapps.rs::list()` returns a hardcoded single `echo` entry: the host commands
-  `get_lapps` and `update_lapp` exist, but the launcher does not call them yet (stage 6 of the plan).
 - Commands are restricted by hand, not by the Tauri ACL: every platform management command lives in
   `crates/app/src/api/laplace.rs` and calls `require_launcher` first — the launcher window is the one
   labelled `laplace` in `Tauri.toml`. A new management command must do the same.

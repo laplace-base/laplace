@@ -37,12 +37,14 @@ web-sys = { workspace = true, features = [
     "EventTarget",
     "File",
     "FileList",
+    "History",
     "HtmlElement",
     "HtmlInputElement",
     "IntersectionObserver",
     "IntersectionObserverEntry",
     "Node",
     "Response",
+    "Storage",
     "Window",
 ] }
 wingy-hypertext = { workspace = true }
