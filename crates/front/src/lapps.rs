@@ -174,7 +174,7 @@ pub async fn refresh(current: &Page<'_>, reply: &mut Reply) {
             reply.push(list(&lapps, &leftover_names().await, true));
         },
         Page::Lapp(name) => {
-            if let Some(lapp) = find(&name).await {
+            if let Some(lapp) = find(name).await {
                 reply.push(lapp::status(&lapp, true));
             }
         },
@@ -241,21 +241,69 @@ pub fn stopping_prompt<'a>(
     }
 }
 
-/// What the backend of the lapp is doing, if anything is to be said of it.
-pub fn status(lapp: &LappInfo) -> impl Renderable + '_ {
-    let busy = t!("lapps.busy", seconds = lapp.busy_ms.unwrap_or_default() / 1000);
-    rsx! {
-        @if !lapp.user_settings.enabled() {
-            <Badge variant=Neutral appearance=Outlined>(t!("lapps.disabled"))</Badge>
-        } @else if lapp.is_stopping {
-            <Badge variant=Warning>(t!("lapps.stopping"))</Badge>
-        } @else {
-            @match lapp.back_state {
-                BackState::Busy => { <Badge variant=Warning appearance=Outlined>(busy)</Badge> }
-                BackState::Starting => { <Badge variant=Neutral>(t!("lapps.starting"))</Badge> }
-                BackState::Running => { <Badge variant=Success>(t!("lapps.running"))</Badge> }
-                BackState::Stopped => {}
+/// What is to be said of the lapp and its backend.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Status {
+    Disabled,
+    Stopping,
+    /// In a call for this many seconds.
+    Busy(u64),
+    Starting,
+    Running,
+}
+
+impl Status {
+    /// The status of the lapp; none of an enabled one whose backend is not running.
+    pub fn of(lapp: &LappInfo) -> Option<Self> {
+        if !lapp.user_settings.enabled() {
+            Some(Self::Disabled)
+        } else if lapp.is_stopping {
+            Some(Self::Stopping)
+        } else {
+            match lapp.back_state {
+                BackState::Busy => Some(Self::Busy(lapp.busy_ms.unwrap_or_default() / 1000)),
+                BackState::Starting => Some(Self::Starting),
+                BackState::Running => Some(Self::Running),
+                BackState::Stopped => None,
             }
+        }
+    }
+
+    pub fn label(self) -> String {
+        match self {
+            Self::Disabled => t!("lapps.disabled"),
+            Self::Stopping => t!("lapps.stopping"),
+            Self::Busy(seconds) => t!("lapps.busy", seconds = seconds),
+            Self::Starting => t!("lapps.starting"),
+            Self::Running => t!("lapps.running"),
+        }
+        .into_owned()
+    }
+
+    /// The name of the status in the classes of the elements that show it by their look.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Disabled => "disabled",
+            Self::Stopping => "stopping",
+            Self::Busy(_) => "busy",
+            Self::Starting => "starting",
+            Self::Running => "running",
+        }
+    }
+}
+
+/// The status of the lapp in a word, if anything is to be said of it.
+pub fn status(lapp: &LappInfo) -> impl Renderable + '_ {
+    let status = Status::of(lapp);
+    let label = status.map(Status::label).unwrap_or_default();
+    rsx! {
+        @match status {
+            Some(Status::Disabled) => { <Badge variant=Neutral appearance=Outlined>(label)</Badge> }
+            Some(Status::Stopping) => { <Badge variant=Warning>(label)</Badge> }
+            Some(Status::Busy(_)) => { <Badge variant=Warning appearance=Outlined>(label)</Badge> }
+            Some(Status::Starting) => { <Badge variant=Neutral>(label)</Badge> }
+            Some(Status::Running) => { <Badge variant=Success>(label)</Badge> }
+            None => {}
         }
     }
 }

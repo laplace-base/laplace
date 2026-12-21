@@ -29,8 +29,23 @@ body {
   --aside-width: 0px;
 }
 
+/* A thin bar: the button of the drawer is all it has */
+.page > header {
+  padding: var(--wa-space-2xs) var(--wa-space-xs);
+}
+
+.menu-button {
+  inline-size: 2.25rem;
+  block-size: 2.25rem;
+  padding: 0 !important;
+}
+
+/* As wide as the window lets it be: with the auto margins alone it would shrink to its content,
+ * and the grid of the dashboard to a single column. */
 .main-content {
-  max-width: var(--content-width-l);
+  box-sizing: border-box;
+  inline-size: 100%;
+  max-width: var(--content-width-m);
   padding: var(--wa-space-xl);
   margin-inline: auto;
 }
@@ -64,8 +79,8 @@ body {
 /* The dashboard: the tiles of the lapps, two or three in a row on a phone */
 .dashboard {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(6.5rem, 1fr));
-  gap: var(--wa-space-m);
+  grid-template-columns: repeat(auto-fill, minmax(7rem, 1fr));
+  gap: var(--wa-space-s);
 }
 
 .dashboard > p {
@@ -91,10 +106,10 @@ body {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: var(--wa-space-xs);
+  gap: var(--wa-space-2xs);
   inline-size: 100%;
   block-size: 100%;
-  padding: var(--wa-space-m) var(--wa-space-xs) var(--wa-space-s);
+  padding: var(--wa-space-s) var(--wa-space-xs) var(--wa-space-2xs);
   border-radius: inherit;
   text-align: center;
 }
@@ -124,15 +139,30 @@ button.tile-open:focus-visible {
   font-weight: var(--wa-font-weight-semibold);
 }
 
-/* A tile is as tall with a status as without one */
-.tile-status {
-  min-block-size: 1.75em;
+/* What the backend of the lapp is doing is the color of the border of its tile: running, in a
+ * call, on its way up or — dashed — down */
+.tile-running {
+  border-color: var(--wa-color-success-border-loud);
+}
+
+.tile-busy {
+  border-color: var(--wa-color-warning-border-loud);
+}
+
+.tile-starting {
+  border-color: var(--wa-color-brand-border-loud);
+  border-style: dashed;
+}
+
+.tile-stopping {
+  border-color: var(--wa-color-warning-border-loud);
+  border-style: dashed;
 }
 
 .tile .lapp-icon {
-  inline-size: 4rem;
-  block-size: 4rem;
-  font-size: 3rem;
+  inline-size: 3rem;
+  block-size: 3rem;
+  font-size: 2.25rem;
 }
 
 .tile .lapp-menu-button {

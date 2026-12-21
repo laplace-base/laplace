@@ -146,7 +146,7 @@ async fn render_page(page: &Page<'_>, reply: &mut Reply) {
     match page {
         Page::Dashboard => dashboard::page(reply).await,
         Page::Lapps => lapps::page(reply).await,
-        Page::Lapp(name) => lapp::page(&name, reply).await,
+        Page::Lapp(name) => lapp::page(name, reply).await,
         Page::Notifications => reply.push(notifications::page()),
         Page::Settings => reply.push(launcher::page()),
         Page::NotFound => reply.push(nav::not_found()),
@@ -189,6 +189,7 @@ fn shell(current: &Page<'_>, notice: Option<impl Renderable>) -> impl Renderable
         <PageLayout>
             <header class=(CLUSTER, " ", GAP_XS)>
                 <Button
+                    class="menu-button"
                     appearance=Plain
                     attrs=(attrs!("data-drawer" = &open_drawer, "title" = &menu_title, "aria-label" = &menu_title))
                 >

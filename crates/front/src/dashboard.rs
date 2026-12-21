@@ -9,9 +9,8 @@ use hypertext::prelude::{GlobalAttributes, HtmxAttributes, hypertext_elements};
 use hypertext::{Renderable, rsx};
 use laplace_settings::lapp::LappInfo;
 use rust_i18n::t;
-use wingy_hypertext::class::HEADING_M;
 
-use crate::lapps::{self, Actions};
+use crate::lapps::{self, Actions, Status};
 use crate::reply::Reply;
 
 const GRID_ID: &str = "dashboard";
@@ -28,10 +27,7 @@ fn layout(lapps: &[LappInfo]) -> Vec<Item<'_>> {
 
 pub async fn page(reply: &mut Reply) {
     let lapps = lapps::fetch(Some(reply)).await;
-    reply.push(rsx! {
-        <h2 class=HEADING_M>(t!("nav.dashboard"))</h2>
-        (grid(&lapps, false))
-    });
+    reply.push(grid(&lapps, false));
 }
 
 pub fn grid(lapps: &[LappInfo], oob: bool) -> impl Renderable + '_ {
@@ -52,7 +48,6 @@ pub fn grid(lapps: &[LappInfo], oob: bool) -> impl Renderable + '_ {
 
 fn tile(lapp: &LappInfo) -> impl Renderable + '_ {
     let actions = Actions::of(lapp);
-    let enabled = lapp.user_settings.enabled();
     let menu_id = format!("tile-menu-{}", lapp.name);
     // A press opens the window, or starts a backend that has none; of a backend that runs
     // already, and of a disabled lapp, it asks nothing.
@@ -63,15 +58,21 @@ fn tile(lapp: &LappInfo) -> impl Renderable + '_ {
     } else {
         None
     };
-    let class = if enabled { "tile" } else { "tile tile-disabled" };
+    // The status is told by the look of the tile, so that every tile is of one size, and in a
+    // word by its hint.
+    let status = Status::of(lapp);
+    let class = match status {
+        Some(status) => format!("tile tile-{}", status.name()),
+        None => "tile".to_owned(),
+    };
+    let hint = status.map(Status::label);
     let content = rsx! {
         (lapps::icon(lapp))
         <span class="tile-title">(lapp.title())</span>
-        <span class="tile-status">(lapps::status(lapp))</span>
     };
 
     rsx! {
-        <div class=(class) data-context-menu=(menu_id.clone())>
+        <div class=(class.clone()) title=[hint.clone()] data-context-menu=(menu_id.clone())>
             @if let Some(action) = &action {
                 <button type="button" class="tile-open" hx-post=(action) hx-swap="none">(content)</button>
             } @else {

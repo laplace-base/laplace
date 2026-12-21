@@ -108,8 +108,23 @@ fn tile_opens_starts_or_does_nothing() {
         "{start}"
     );
 
+    // The status is the look of the tile and its hint, never a badge.
+    let idle = tile(&running(lapp("echo"), BackState::Running));
+    assert!(
+        idle.contains(r#"class="tile tile-running" title="running""#) && !idle.contains("badge"),
+        "{idle}"
+    );
+    assert!(open.contains(r#"<div class="tile" data-context-menu"#), "{open}");
+    let mut stopping = running(lapp("echo"), BackState::Busy);
+    stopping.is_stopping = true;
+    assert!(tile(&stopping).contains(r#"class="tile tile-stopping" title="stopping""#));
+
     // Running already: the tile asks nothing, the menu stops.
     let run = tile(&running(back_only, BackState::Busy));
+    assert!(
+        run.contains(r#"class="tile tile-busy" title="busy 0 s""#) && !run.contains("badge"),
+        "{run}"
+    );
     assert!(!run.contains("<button type=\"button\" class=\"tile-open\""), "{run}");
     assert!(
         run.contains(r#"hx-post="/lapps/echo/stop""#) && run.contains("terminate"),

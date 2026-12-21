@@ -38,6 +38,13 @@
   transform-origin: top;
 }
 
+/* A menu opened by a pointer holds the focus itself, with no active item: that
+ * is not something to draw a ring around. */
+.dropdown .dropdown-menu:focus,
+.dropdown .dropdown-submenu:focus {
+  outline: none;
+}
+
 /* Submenus are positioned like the popup body — in document coordinates, unless
  * the browser has no popover support; both are manual popovers, reset in the
  * popup stylesheet. */
@@ -174,11 +181,14 @@
   }
 }
 
-/* The `active` item is the one the keyboard operates on: it only carries the
- * focus, the highlight comes from `:focus-visible`, so opening the menu with a
- * pointer doesn't leave the first item looking hovered. */
+/* The `active` item is the one the keyboard operates on: marked by the
+ * background and the focus ring, as `wa-dropdown-item:focus-visible` is. It is
+ * marked by its class, not by `:focus-visible`: whether a focus set by a script
+ * is a visible one is up to the heuristics of the browser, and a menu opened by
+ * a pointer would get its first item marked or not by them. The item under the
+ * pointer is marked by `:hover` alone. */
 .dropdown-item.submenu-open,
-.dropdown-item:focus-visible {
+.dropdown-item.active {
   z-index: 1;
   background-color: var(--wa-color-neutral-fill-normal);
 }
@@ -187,7 +197,7 @@
   outline: none;
 }
 
-.dropdown-item:focus-visible {
+.dropdown-item.active {
   outline: var(--wa-focus-ring);
 }
 
@@ -211,7 +221,7 @@
 }
 
 .dropdown-item.danger.submenu-open,
-.dropdown-item.danger:focus-visible {
+.dropdown-item.danger.active {
   background-color: var(--wa-color-danger-fill-normal);
   color: var(--wa-color-danger-on-normal);
 }
@@ -274,7 +284,7 @@
 
 .dropdown-item.danger:not(.disabled):hover > .dropdown-item-details,
 .dropdown-item.danger.submenu-open > .dropdown-item-details,
-.dropdown-item.danger:focus-visible > .dropdown-item-details {
+.dropdown-item.danger.active > .dropdown-item-details {
   color: inherit;
 }
 
