@@ -15,10 +15,12 @@ use wasm_bindgen::prelude::*;
 use wingy_hypertext::appearance::Appearance::*;
 use wingy_hypertext::attributes::CommonAttributeSetters;
 use wingy_hypertext::attrs;
-use wingy_hypertext::class::{CLUSTER, GAP_XS, ICON, STACK};
+use wingy_hypertext::class::{CLUSTER, GAP_XS, ICON, SIZE_SMALL, SPLIT, STACK};
 use wingy_hypertext::component::button::Button;
+use wingy_hypertext::htmx::HtmxSetters;
 use wingy_hypertext::layout::drawer::{Drawer, DrawerBody, DrawerHeader};
 use wingy_hypertext::layout::page::{Page as PageLayout, PageBody};
+use wingy_hypertext::variant::Variant::Brand;
 use wingy_hypertext_web::component::callout::listen_close_callout;
 use wingy_hypertext_web::component::checkbox::init_checkboxes;
 use wingy_hypertext_web::component::dropdown::{init_dropdowns, listen_dropdowns};
@@ -28,7 +30,7 @@ use wingy_hypertext_web::layout::dialog::{init_dialogs, listen_dialogs};
 use wingy_hypertext_web::layout::drawer::{init_drawers, listen_drawers};
 use wingy_hypertext_web::{init_page_element, listen_click_actions};
 
-use crate::nav::Page;
+use crate::nav::{PAGE_SELECTOR, Page};
 use crate::notifications::Kind;
 use crate::reply::Reply;
 
@@ -187,15 +189,90 @@ fn shell(current: &Page<'_>, notice: Option<impl Renderable>) -> impl Renderable
 
     rsx! {
         <PageLayout>
-            <header class=(CLUSTER, " ", GAP_XS)>
-                <Button
-                    class="menu-button"
-                    appearance=Plain
-                    attrs=(attrs!("data-drawer" = &open_drawer, "title" = &menu_title, "aria-label" = &menu_title))
-                >
-                    <span class=ICON>(fontawesome::solid::Bars)</span>
-                </Button>
+            <header class=SPLIT>
+                <div class=(CLUSTER, " ", GAP_XS)>
+                    <Button
+                        class="menu-button"
+                        appearance=Plain
+                        attrs=(attrs!("data-drawer" = &open_drawer, "title" = &menu_title, "aria-label" = &menu_title))
+                    >
+                        <span class=ICON>(fontawesome::solid::Bars)</span>
+                    </Button>
+                    @let dashboard_title = t!("nav.dashboard");
+                    <Button
+                        class=SIZE_SMALL
+                        appearance=Plain
+                        variant=Brand
+                        hx_get=(Page::Dashboard.path())
+                        hx_target=PAGE_SELECTOR
+                        hx_swap="innerHTML"
+                        attrs=(attrs![
+                            "title" = &dashboard_title,
+                            "aria-label" = &dashboard_title,
+                            "data-nav" = &""
+                        ])
+                    >
+                        "Laplace"
+                    </Button>
+                </div>
+                <div class=(CLUSTER, " ", GAP_XS)>
+                    @let lapps_title = t!("nav.lapps");
+                    <Button
+                        class=SIZE_SMALL
+                        appearance=Plain
+                        pill=true
+                        hx_get=(Page::Lapps.path())
+                        hx_target=PAGE_SELECTOR
+                        hx_swap="innerHTML"
+                        attrs=(attrs![
+                            "title" = &lapps_title,
+                            "aria-label" = &lapps_title,
+                            "data-nav" = &""
+                        ])
+                    >
+                        <span class=ICON>
+                            (fontawesome::solid::List)
+                        </span>
+                    </Button>
+                    @let notifications_title = t!("nav.notifications");
+                    <Button
+                        class=SIZE_SMALL
+                        appearance=Plain
+                        pill=true
+                        hx_get=(Page::Notifications.path())
+                        hx_target=PAGE_SELECTOR
+                        hx_swap="innerHTML"
+                        attrs=(attrs![
+                            "title" = &notifications_title,
+                            "aria-label" = &notifications_title,
+                            "data-nav" = &""
+                        ])
+                    >
+                        <span class=ICON>
+                            (fontawesome::solid::Bell)
+                        </span>
+                    </Button>
+                    @let settings_title = t!("nav.settings");
+                    <Button
+                        class=SIZE_SMALL
+                        appearance=Plain
+                        pill=true
+                        hx_get=(Page::Settings.path())
+                        hx_target=PAGE_SELECTOR
+                        hx_swap="innerHTML"
+                        attrs=(attrs![
+                            "title" = &settings_title,
+                            "aria-label" = &settings_title,
+                            "data-nav" = &""
+                        ])
+                    >
+                        <span class=ICON>
+                            (fontawesome::solid::Gear)
+                        </span>
+                    </Button>
+                </div>
             </header>
+
             <PageBody>
                 <div></div>
                 <main class="main-content">

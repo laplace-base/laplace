@@ -390,3 +390,5 @@
 
  Правки в  crates/web/src/component/dropdown.rs  и  webassets/style/components/dropdown.css ; итог записан в  issues/done/dropdown context menu.md . В лаунчер всё попадёт после коммита и пуша wingy в  dev ,
  обновления ревизии в Laplace и копирования  dropdown.css  в  webassets/vendor/wingy/style/components/ .
+
+---
