@@ -63,3 +63,14 @@ document.addEventListener('visibilitychange', () => {
 
 // A closable message dispatches `wg-close`: removing it is the page's business.
 document.addEventListener('wg-close', (event) => event.target.remove());
+
+// A closed drawer gives the focus back to the button that has opened it, which then looks pressed.
+// That is for the keyboard, which goes on from the button; after a pointer the focus is let go.
+let by_keyboard = false;
+document.addEventListener('keydown', () => (by_keyboard = true), true);
+document.addEventListener('pointerdown', () => (by_keyboard = false), true);
+document.addEventListener('wg-after-hide', (event) => {
+    if (event.target.id === 'nav-drawer' && !by_keyboard) {
+        document.querySelector('.menu-button')?.blur();
+    }
+});
