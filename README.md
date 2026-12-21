@@ -75,6 +75,7 @@ cargo make android-log          # follow the app log from the device
 
 | Task | What it does |
 | --- | --- |
+| `android-icons` | copies the launcher icons of `crates/app/icons/android` into the Android project; not a part of `cargo make android` — run it by hand after `cargo tauri android init`, which puts the Tauri icons back |
 | `android-assets` | stages the built lapps into the package assets; `android-build` and `android-dev` depend on it |
 | `android-build` | `cargo tauri android build --apk` for all four ABIs |
 | `android-keystore` | `keytool -genkeypair` into `android-release-key.jks` (skipped if it exists, and for `-p debug`) |

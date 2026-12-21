@@ -18,6 +18,12 @@
   --line-length-none: none;
 }
 
+/* No scroll anchoring: a changed setting replaces the whole row of its lapp, and a webview that
+ * anchors (Android's does) then holds on to something below the row, which scrolls the list away. */
+body {
+  overflow-anchor: none;
+}
+
 .page {
   --menu-width: 0px;
   --aside-width: 0px;

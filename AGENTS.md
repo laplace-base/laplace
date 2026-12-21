@@ -42,7 +42,7 @@ Installing lapps: `crates/app/src/lapps/install.rs` (`inspect_lar`/`install_lar`
 | `crates/app/gen/android` | — | Generated-but-committed Android Studio project (`cargo tauri android init`); `app/src/main/assets/data/` is what the app unpacks at startup |
 | `lapps/` | — | Gitignored. **Build output**: `lapps/back/<name>/{manifest.toml,back.wasm}`, `lapps/front/<name>/`. **Runtime, user-owned, never touched by `cargo make`**: `lapps/config/<name>.toml`, `lapps/data/<name>/` (see Configuration) |
 | `docs/` | — | Architecture, domain glossary and requirements (Russian); read before design work |
-| `issues/` | — | Task files (Russian): open ones at the top level, `done/`, `deferred/`; `26-10-01 migration plan.md` is the roadmap of porting the old Laplace (`../old/laplace`) features |
+| `issues/` | — | Task files (Russian): open ones at the top level, `in_progress/`, `done/`, `deferred/`, `rejected/`. A task file is named `YY-MM-N <title>.md`, where `N` is the ordinal number of the task in that month, two digits, **not** the day of the month: the next task takes the highest `N` of the month across all the directories plus one; `26-10-01 migration plan.md` is the roadmap of porting the old Laplace (`../old/laplace`) features |
 
 `crates/app` builds both a lib (`laplace_app_lib`) and a bin; `main.rs` only parses CLI args,
 loads settings and logging, then calls `laplace_app_lib::run_desktop`.

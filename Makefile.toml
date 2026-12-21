@@ -256,6 +256,13 @@ APK_OUT_DIR = "${ANDROID_PROJECT_DIR}/app/build/outputs/apk/universal/${PROFILE_
     [tasks.choose-profile-android.env.debug]
     ANDROID_SIGN = false
 
+[tasks.android-icons]
+description = "Copy the launcher icons of crates/app/icons/android into the Android project: once, and again after `cargo tauri android init`, which puts the Tauri ones back"
+script_runner = "@duckscript"
+script = '''
+glob_cp crates/app/icons/android/**/*.png ${ANDROID_PROJECT_DIR}/app/src/main/res/
+'''
+
 [tasks.android-assets]
 description = "Stage the built lapps into the package assets, from where the app unpacks them at startup"
 script_runner = "@duckscript"
