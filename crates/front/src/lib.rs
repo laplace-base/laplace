@@ -23,6 +23,9 @@ use wingy_hypertext::layout::page::{Page as PageLayout, PageBody};
 use wingy_hypertext::variant::Variant::Brand;
 use wingy_hypertext_web::component::callout::listen_close_callout;
 use wingy_hypertext_web::component::checkbox::init_checkboxes;
+use wingy_hypertext_web::component::color_scheme_selector::{
+    init_color_scheme_selectors, listen_color_scheme_selector,
+};
 use wingy_hypertext_web::component::dropdown::{init_dropdowns, listen_dropdowns};
 use wingy_hypertext_web::component::file_input::{init_file_inputs, listen_file_inputs};
 use wingy_hypertext_web::helper::popup::{init_popups, listen_popups};
@@ -92,6 +95,7 @@ pub fn init() {
     console_log::init_with_level(log::Level::Debug).expect("could not initialize logger");
 
     init_page_element();
+    listen_color_scheme_selector();
     listen_click_actions();
     listen_close_callout();
     listen_popups();
@@ -111,6 +115,7 @@ pub fn reinit() {
     init_dialogs();
     init_drawers();
     init_file_inputs();
+    init_color_scheme_selectors();
 }
 
 /// Answers an htmx request of the launcher: a page, or an action on what a page shows.

@@ -8,6 +8,7 @@ use wingy_hypertext::appearance::Appearance::*;
 use wingy_hypertext::attributes::CommonAttributeSetters;
 use wingy_hypertext::class::{CLUSTER, GAP_S, GAP_XS, HEADING_M, ICON, SIZE_SMALL, STACK, START};
 use wingy_hypertext::component::button::Button;
+use wingy_hypertext::component::color_scheme_selector::{ColorSchemeLabelSetters, ColorSchemeRadioGroup};
 use wingy_hypertext::htmx::HtmxSetters;
 use wingy_hypertext::link::LinkSetters;
 use wingy_hypertext::link::Target::*;
@@ -47,6 +48,13 @@ pub fn page() -> impl Renderable {
                     </Button>
                 }
             </div>
+            <strong>(t!("settings.color_scheme"))</strong>
+            <ColorSchemeRadioGroup
+                label_light=(t!("settings.color_scheme_light"))
+                label_dark=(t!("settings.color_scheme_dark"))
+                label_auto=(t!("settings.color_scheme_auto"))
+                use_icons=true
+            />
         </section>
         <div>
             <Button class=SIZE_SMALL appearance=Plain href="https://github.com/laplace-base/laplace" target=Blank>
