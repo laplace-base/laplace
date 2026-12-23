@@ -5,7 +5,7 @@
 //! - computes for `<n>` steps on /compute?n=<n> and tells the result
 //! - counts its calls on /count: the number is of the instance, in its memory
 //! - runs out of memory on /alloc
-//! - tells the last init version on /previous
+//! - tells the versions `init` was given, of the last run and of the manifest, on /versions
 //! - prints on /print
 //! - panics on /panic
 //! - writes `/<file>` of its data directory on /write/<file>, reads it on /read/<file>
@@ -23,8 +23,8 @@ use std::{fs, thread};
 use laplace_back_api::http::{Request, Response};
 use laplace_back_api::{Lapp, api_path, database, front, http_client};
 
-/// The `previous_version` the last `init` was given.
-static PREVIOUS_VERSION: Mutex<Option<String>> = Mutex::new(None);
+/// The `last_run_version` and `manifest_version` the last `init` was given.
+static VERSIONS: Mutex<[Option<String>; 2]> = Mutex::new([None, None]);
 
 /// The calls of /count of this instance.
 static COUNT: AtomicU32 = AtomicU32::new(0);
@@ -35,11 +35,11 @@ const ENDLESS_QUERY: &str = "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x
 struct Probe;
 
 impl Lapp for Probe {
-    fn init(previous_version: Option<String>) -> Result<(), String> {
-        if previous_version.as_deref() == Some("fail") {
+    fn init(last_run_version: Option<String>, manifest_version: Option<String>) -> Result<(), String> {
+        if last_run_version.as_deref() == Some("fail") {
             return Err("init is told to fail".into());
         }
-        *PREVIOUS_VERSION.lock().unwrap() = previous_version;
+        *VERSIONS.lock().unwrap() = [last_run_version, manifest_version];
         Ok(())
     }
 
@@ -89,11 +89,12 @@ impl Lapp for Probe {
                 black_box(&memory);
                 "ok".into()
             },
-            Some("/previous") => PREVIOUS_VERSION
+            Some("/versions") => VERSIONS
                 .lock()
                 .unwrap()
-                .clone()
-                .unwrap_or_else(|| "none".into()),
+                .each_ref()
+                .map(|version| version.as_deref().unwrap_or("none"))
+                .join(" "),
             Some("/print") => {
                 println!("probe stdout line");
                 eprint!("probe stderr ");

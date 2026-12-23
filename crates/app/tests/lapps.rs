@@ -813,39 +813,55 @@ version = "0.2.0"
 front = ["invoke_back"]
 "#;
 
-fn user_version(fixture: &Fixture, state: &State, name: &str) -> String {
+fn last_run_version(fixture: &Fixture, state: &State, name: &str) -> Option<String> {
     let manifest = state.lapps.lapps().remove(0).manifest_settings;
     LappUserSettings::load(fixture.settings().user_config_path(name), &manifest)
         .unwrap()
-        .application
-        .app
-        .version
+        .state
+        .last_run_version
 }
 
 #[tokio::test]
-async fn init_gets_the_previous_version_once() {
+async fn init_gets_the_versions_of_the_last_run_and_of_the_manifest() {
     let fixture = Fixture::new("init-upgrade").lapp_with_back(
         "probe",
         VERSIONED_MANIFEST,
         Some("probe"),
-        Some("[application]\nversion = \"0.1.0\"\n\n[allowed.permissions]\nfront = [\"invoke_back\"]\n"),
+        Some("[allowed.permissions]\nfront = [\"invoke_back\"]\n\n[state]\nlast_run_version = \"0.1.0\"\n"),
     );
     let state = fixture.state();
 
-    assert_eq!(request(&state, "probe", "previous").await.unwrap(), "0.1.0");
-    assert_eq!(user_version(&fixture, &state, "probe"), "0.2.0");
+    assert_eq!(request(&state, "probe", "versions").await.unwrap(), "0.1.0 0.2.0");
+    assert_eq!(last_run_version(&fixture, &state, "probe").as_deref(), Some("0.2.0"));
 
     state.lapps.restart_lapp("probe").await.unwrap();
-    assert_eq!(request(&state, "probe", "previous").await.unwrap(), "none");
+    assert_eq!(request(&state, "probe", "versions").await.unwrap(), "0.2.0 0.2.0");
 }
 
 #[tokio::test]
-async fn init_of_a_new_lapp_gets_no_version() {
+async fn init_of_a_new_lapp_gets_no_last_run_version() {
     let fixture = Fixture::new("init-new").lapp_with_back("probe", VERSIONED_MANIFEST, Some("probe"), None);
     let state = fixture.state();
 
-    assert_eq!(request(&state, "probe", "previous").await.unwrap(), "none");
-    assert_eq!(user_version(&fixture, &state, "probe"), "0.2.0");
+    assert_eq!(request(&state, "probe", "versions").await.unwrap(), "none 0.2.0");
+    assert_eq!(last_run_version(&fixture, &state, "probe").as_deref(), Some("0.2.0"));
+}
+
+#[tokio::test]
+async fn manifest_without_a_version_unsets_the_last_run_version() {
+    let fixture = Fixture::new("init-unversioned").lapp_with_back(
+        "probe",
+        MANIFEST,
+        Some("probe"),
+        Some("[state]\nlast_run_version = \"0.1.0\"\n\n[allowed.permissions]\nfront = [\"invoke_back\"]\n"),
+    );
+    let state = fixture.state();
+
+    assert_eq!(request(&state, "probe", "versions").await.unwrap(), "0.1.0 none");
+    assert_eq!(last_run_version(&fixture, &state, "probe"), None);
+
+    state.lapps.restart_lapp("probe").await.unwrap();
+    assert_eq!(request(&state, "probe", "versions").await.unwrap(), "none none");
 }
 
 #[tokio::test]
@@ -854,18 +870,18 @@ async fn failed_init_keeps_the_lapp_stopped_and_the_version() {
         "probe",
         VERSIONED_MANIFEST,
         Some("probe"),
-        Some("[application]\nversion = \"fail\"\n\n[allowed.permissions]\nfront = [\"invoke_back\"]\n"),
+        Some("[allowed.permissions]\nfront = [\"invoke_back\"]\n\n[state]\nlast_run_version = \"fail\"\n"),
     );
     let state = fixture.state();
 
-    let result = request(&state, "probe", "previous").await;
+    let result = request(&state, "probe", "versions").await;
     assert!(
         matches!(&result, Err(HttpError::Lapp(LappError::Init { name, message }))
             if name.as_str() == "probe" && message == "init is told to fail"),
         "{result:?}"
     );
     assert!(!state.lapps.is_running("probe"));
-    assert_eq!(user_version(&fixture, &state, "probe"), "fail");
+    assert_eq!(last_run_version(&fixture, &state, "probe").as_deref(), Some("fail"));
 }
 
 /// The log records of the test process, caught instead of being written.
@@ -1955,7 +1971,7 @@ mod install {
             assert!(user.autoload());
             assert_eq!(user.install.as_ref().unwrap().version, "0.2.0");
             // The version the lapp last ran with is for `init`, the installation does not touch it.
-            assert_eq!(user.application.app.version, "0.1.0");
+            assert_eq!(user.state.last_run_version.as_deref(), Some("0.1.0"));
         }
         assert!(!state.lapps.is_running("echo"));
         assert!(get(&state, "echo").await.is_ok());

@@ -42,18 +42,32 @@ pub struct ApplicationSettings {
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(default)]
 pub struct ApplicationUserSettings {
-    #[serde(flatten)]
-    pub app: ApplicationSettings,
+    /// The title instead of the one of the manifest.
+    #[serde(deserialize_with = "non_empty")]
+    pub title: Option<String>,
+
+    /// The description instead of the one of the manifest.
+    #[serde(deserialize_with = "non_empty")]
+    pub description: Option<String>,
+
+    /// The tags instead of those of the manifest; an empty list is no tags.
+    pub tags: Option<Vec<String>>,
+
     pub enabled: bool,
+
     pub autoload: bool,
+
     pub access_token: Option<String>,
+
     /// Data directory of the lapp: absolute, or relative to its default `<data_root>/<name>/`.
     pub data_dir: Option<PathBuf>,
+
     /// Whether the first page the window of the lapp loads next clears what a window has kept at
     /// its origin ; the host unsets it once it has. Set for a lapp without decisions, and by
     /// the installation if the user says so.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub clean_web_data: bool,
+
     /// How long a call of the backend may run before it is interrupted; no limit if not set.
     pub call_timeout_ms: Option<u64>,
 }
@@ -61,7 +75,9 @@ pub struct ApplicationUserSettings {
 impl Default for ApplicationUserSettings {
     fn default() -> Self {
         Self {
-            app: ApplicationSettings::default(),
+            title: None,
+            description: None,
+            tags: None,
             enabled: true,
             autoload: false,
             access_token: None,
@@ -69,6 +85,28 @@ impl Default for ApplicationUserSettings {
             clean_web_data: false,
             call_timeout_ms: None,
         }
+    }
+}
+
+/// An empty string is an unset one.
+fn non_empty<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
+    Ok(Option::<String>::deserialize(deserializer)?.filter(|value| !value.is_empty()))
+}
+
+/// What the host keeps about a lapp next to the user decisions; not a decision itself.
+#[skip_serializing_none]
+#[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct StateSettings {
+    /// The version of the manifest the lapp last ran with, for `init` to migrate the data by.
+    #[serde(deserialize_with = "non_empty")]
+    pub last_run_version: Option<String>,
+}
+
+impl StateSettings {
+    pub const fn is_empty(&self) -> bool {
+        let Self { last_run_version } = self;
+        last_run_version.is_none()
     }
 }
 
@@ -859,6 +897,11 @@ impl LappManifestSettings {
         &self.application.title
     }
 
+    /// The version of the lapp, if the manifest has one.
+    pub fn version(&self) -> Option<&str> {
+        Some(self.application.version.as_str()).filter(|version| !version.is_empty())
+    }
+
     pub fn database(&self) -> &DatabaseSettings {
         static DEFAULT: DatabaseSettings = DatabaseSettings::new();
 
@@ -874,10 +917,15 @@ impl LappManifestSettings {
 #[serde(default)]
 pub struct LappUserSettings {
     pub application: ApplicationUserSettings,
+
     pub allowed: LappSettings,
+
     /// What the lapp was installed from; none for a lapp deployed by a build or unpacked.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub install: Option<install::InstallSettings>,
+
+    #[serde(skip_serializing_if = "StateSettings::is_empty")]
+    pub state: StateSettings,
 }
 
 impl LappUserSettings {
@@ -888,8 +936,8 @@ impl LappUserSettings {
         // Nothing is known of a lapp without decisions — it may be a copy put under a name that was
         // used before — so its window starts on a clean origin.
         settings.application.clean_web_data = true;
-        settings.application.app.title = manifest.application.title.clone();
-        settings.application.app.description = manifest.application.description.clone();
+        settings.application.title = Some(manifest.application.title.clone()).filter(|title| !title.is_empty());
+        settings.application.description = manifest.application.description.clone();
         if manifest
             .required
             .permissions
@@ -1204,7 +1252,7 @@ impl LappUserSettings {
 
     #[inline]
     pub fn title(&self) -> &str {
-        &self.application.app.title
+        self.application.title.as_deref().unwrap_or_default()
     }
 
     #[inline]
@@ -1721,7 +1769,7 @@ mod tests {
         assert!(user.enabled());
         assert!(!user.autoload());
         assert_eq!(user.title(), "Test");
-        assert_eq!(user.application.app.description.as_deref(), Some("A test lapp"));
+        assert_eq!(user.application.description.as_deref(), Some("A test lapp"));
         assert_eq!(user.allowed.permissions, PermissionsSettings {
             front: vec![FrontPermission::InvokeBack],
             back: vec![],

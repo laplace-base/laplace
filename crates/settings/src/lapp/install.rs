@@ -33,15 +33,18 @@ pub struct InstallSettings {
     /// The id of the manifest of the archive, if it had one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
+
     /// The hex of the public key the signature of the archive was verified with; none if it was
     /// not signed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub publisher: Option<String>,
-    /// The version of the archive. `application.version` of the user decisions is another thing:
-    /// the version the lapp last ran with, for the data migration.
+
+    /// The version of the archive.
     pub version: String,
+
     /// The hex of the digest of the archive, which does not depend on its compression.
     pub digest: String,
+
     /// Seconds of the Unix time.
     pub installed_at: u64,
 }
@@ -50,9 +53,12 @@ pub struct InstallSettings {
 #[derive(Debug, Clone, Copy)]
 pub struct ArchiveIdentity<'a> {
     pub id: Option<&'a str>,
+
     /// The hex of the public key its signature is verified with.
     pub publisher: Option<&'a str>,
+
     pub version: &'a str,
+
     /// The local name the archive proposes.
     pub proposed_name: Option<&'a LappNameOwned>,
 }

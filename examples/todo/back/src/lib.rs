@@ -16,7 +16,7 @@ struct Todo;
 
 impl Lapp for Todo {
     /// Without the `database` permission the lapp still starts, and every request tells why it fails.
-    fn init(_previous_version: Option<String>) -> Result<(), String> {
+    fn init(_last_run_version: Option<String>, _manifest_version: Option<String>) -> Result<(), String> {
         let created = database::execute(
             "CREATE TABLE IF NOT EXISTS tasks(
                 id INTEGER PRIMARY KEY,

@@ -258,21 +258,15 @@ impl Lapp {
         })
     }
 
-    /// The version the lapp last ran with, if it is known and not the one of the manifest.
-    pub(crate) fn previous_version(&self) -> Option<String> {
-        let version = &self.user_settings_read().application.app.version;
-        (!version.is_empty() && *version != self.manifest_settings.application.version).then(|| version.clone())
-    }
-
-    /// Remembers in the user settings that the lapp has run with the version of its manifest.
+    /// Remembers next to the user decisions that the lapp has run with the version of its manifest.
     pub(crate) fn remember_version(&self) {
-        let version = &self.manifest_settings.application.version;
-        if self.user_settings_read().application.app.version == *version {
+        let version = self.manifest_settings.version();
+        if self.user_settings_read().state.last_run_version.as_deref() == version {
             return;
         }
 
         let mut user_settings = self.user_settings_write();
-        user_settings.application.app.version = version.clone();
+        user_settings.state.last_run_version = version.map(Into::into);
 
         if let Err(err) = user_settings.save(&self.user_config_path) {
             log::warn!(
@@ -422,15 +416,18 @@ impl LappState {
     pub(crate) async fn init(
         &mut self,
         init: ComponentExportIndex,
-        previous_version: Option<&str>,
+        last_run_version: Option<&str>,
+        manifest_version: Option<&str>,
         deadline: Option<Instant>,
     ) -> wasmtime::Result<Result<(), String>> {
         self.start_call(deadline);
         let init = self
             .instance
-            .get_typed_func::<(Option<&str>,), (Result<(), String>,)>(&mut self.store, init)
+            .get_typed_func::<(Option<&str>, Option<&str>), (Result<(), String>,)>(&mut self.store, init)
             .context("Failed to get the init function")?;
-        let result = init.call_async(&mut self.store, (previous_version,)).await;
+        let result = init
+            .call_async(&mut self.store, (last_run_version, manifest_version))
+            .await;
         self.store.data().flush_output();
         Ok(result?.0)
     }

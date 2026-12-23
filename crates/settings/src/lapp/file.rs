@@ -265,6 +265,89 @@ mod tests {
     }
 
     #[test]
+    fn older_user_settings_are_read_and_saved_in_the_new_format() {
+        let dir = temp_dir("older");
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("notes.toml");
+        let manifest = LappManifestSettings::default();
+
+        fs::write(
+            &path,
+            r#"
+            [application]
+            id = "org.laplace.notes"
+            publisher = "Laplace Team"
+            version = "0.1.0"
+            title = "My notes"
+            tags = ["mine"]
+            autoload = true
+            "#,
+        )
+        .unwrap();
+        let user = LappUserSettings::load(&path, &manifest).unwrap();
+        assert_eq!(user.state.last_run_version.as_deref(), Some("0.1.0"));
+        user.save(&path).unwrap();
+
+        let content = fs::read_to_string(&path).unwrap();
+        let table: toml::Table = toml::from_str(&content).unwrap();
+        let application = table["application"].as_table().unwrap();
+        for key in ["id", "publisher", "version"] {
+            assert!(!application.contains_key(key), "{content}");
+        }
+        assert_eq!(table["state"]["last_run_version"].as_str(), Some("0.1.0"));
+
+        let read = LappUserSettings::load(&path, &manifest).unwrap();
+        assert_eq!(read.state, user.state);
+        assert_eq!(read.title(), "My notes");
+        assert_eq!(read.application.tags, Some(vec!["mine".into()]));
+        assert!(read.autoload());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn last_run_version_is_of_the_state_first() {
+        let dir = temp_dir("last-run-version");
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("notes.toml");
+
+        for (content, version) in [
+            ("", None),
+            ("[application]\nversion = \"\"\n", None),
+            ("[state]\nlast_run_version = \"\"\n", None),
+            (
+                "[application]\nversion = \"0.1.0\"\n[state]\nlast_run_version = \"0.2.0\"\n",
+                Some("0.2.0"),
+            ),
+        ] {
+            fs::write(&path, content).unwrap();
+            let user = LappUserSettings::load(&path, &LappManifestSettings::default()).unwrap();
+            assert_eq!(user.state.last_run_version.as_deref(), version, "{content}");
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn user_metadata_is_set_unset_or_empty() {
+        let read = |content: &str| toml::from_str::<LappUserSettings>(content).unwrap().application;
+
+        let set = read("[application]\ntitle = \"T\"\ndescription = \"D\"\ntags = [\"a\"]\n");
+        assert_eq!(
+            (set.title.as_deref(), set.description.as_deref()),
+            (Some("T"), Some("D"))
+        );
+        assert_eq!(set.tags, Some(vec!["a".into()]));
+
+        let unset = read("");
+        assert_eq!((unset.title, unset.description, unset.tags), (None, None, None));
+
+        // No tags is a decision, an empty string is not.
+        let empty = read("[application]\ntitle = \"\"\ndescription = \"\"\ntags = []\n");
+        assert_eq!((&empty.title, &empty.description), (&None, &None));
+        assert_eq!(empty.tags, Some(Vec::new()));
+        assert!(toml::to_string(&empty).unwrap().contains("tags = []"));
+    }
+
+    #[test]
     fn manifest_id_is_optional_and_checked() {
         let dir = temp_dir("manifest-id");
         fs::create_dir_all(&dir).unwrap();
@@ -299,7 +382,7 @@ mod tests {
         let manifest = LappManifestSettings::default();
 
         let mut user = LappUserSettings::new(&manifest);
-        user.application.app.version = "0.1.0".into();
+        user.state.last_run_version = Some("0.1.0".into());
         user.install = Some(InstallSettings {
             id: Some("org.laplace.todo".into()),
             publisher: None,
@@ -312,7 +395,7 @@ mod tests {
         let read = LappUserSettings::load(&path, &manifest).unwrap();
         assert_eq!(read.install, user.install);
         // The version the lapp last ran with is not the installed one: `init` migrates by it.
-        assert_eq!(read.application.app.version, "0.1.0");
+        assert_eq!(read.state.last_run_version.as_deref(), Some("0.1.0"));
         let content = fs::read_to_string(&path).unwrap();
         assert!(
             content.contains("[install]") && !content.contains("publisher"),

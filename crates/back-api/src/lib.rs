@@ -43,8 +43,10 @@ pub trait Lapp {
     fn handle(request: http::Request<Vec<u8>>) -> http::Response<Vec<u8>>;
 
     /// Prepares the backend: runs on every new instance, before its first request, so it should be
-    /// idempotent. `previous_version` is the version the lapp last ran with, if it was another one.
-    fn init(_previous_version: Option<String>) -> Result<(), String> {
+    /// idempotent. `last_run_version` is the version the lapp last ran with, `None` if it is not
+    /// known, which does not mean there is no data; `manifest_version` is the current one, `None`
+    /// if the manifest has no version.
+    fn init(_last_run_version: Option<String>, _manifest_version: Option<String>) -> Result<(), String> {
         Ok(())
     }
 
@@ -71,8 +73,8 @@ macro_rules! export {
         }
 
         impl $crate::bindings::exports::laplace::lapp::lifecycle::Guest for __LaplaceBack {
-            fn init(previous_version: Option<String>) -> Result<(), String> {
-                <$lapp as $crate::Lapp>::init(previous_version)
+            fn init(last_run_version: Option<String>, manifest_version: Option<String>) -> Result<(), String> {
+                <$lapp as $crate::Lapp>::init(last_run_version, manifest_version)
             }
         }
 

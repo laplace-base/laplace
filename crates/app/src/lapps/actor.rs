@@ -683,9 +683,14 @@ impl BackEnv {
             .map_err(start_error)?;
 
         if let Some(init) = compiled.init {
-            let previous_version = self.lapp.previous_version();
+            let last_run_version = self.lapp.user_settings_read().state.last_run_version.clone();
             state
-                .init(init, previous_version.as_deref(), deadline)
+                .init(
+                    init,
+                    last_run_version.as_deref(),
+                    self.lapp.manifest_settings.version(),
+                    deadline,
+                )
                 .await
                 .map_err(|err| self.handle_error(err))?
                 .map_err(|message| LappError::Init { name, message })?;

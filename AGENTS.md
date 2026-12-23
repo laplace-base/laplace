@@ -265,7 +265,8 @@ need its own way to unpack the bundle.
 - A lapp lives in four roots (`docs/architecture.md`, «Раскладка на диске»): the author's
   `lapps.back_root/<name>/` (`manifest.toml` + optional `back.wasm`) and
   `platform.frontend_assets_root/<name>/`, replaced by builds, unpacking and installs; the user's
-  `lapps.config_root/<name>.toml` (decisions: enabled, autoload, granted permissions, data dir) and
+  `lapps.config_root/<name>.toml` (decisions: enabled, autoload, title / description / tags, granted
+  permissions, data dir; and what the host keeps: `[install]`, `[state] last_run_version` for `init`) and
   `lapps.data_root/<name>/` (default data dir), which none of those touch. A lapp name is
   a DNS label — `[a-z0-9-]`, no `-` at either end, at most 63 characters
   (`laplace_settings::lapp::is_valid_name`), so that it can be a subdomain; `LappsManager::load`

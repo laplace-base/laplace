@@ -2,7 +2,9 @@ package laplace:lapp@0.1.0;
 
 /// Optional: a backend that exports it runs `init` on every new instance, before its first request.
 interface lifecycle {
-    /// `previous-version` is the version the lapp last ran with, if it was another one: the data may
-    /// need to be brought to the current format. `init` should be idempotent.
-    init: func(previous-version: option<string>) -> result<_, string>;
+    /// `last-run-version` is the version the lapp last ran with, the current one too; none if it is
+    /// not known: the first run, or data of an unknown version. `manifest-version` is the current
+    /// one, none if the manifest has no version. The host does not compare them: the lapp decides
+    /// whether its data is to be brought to the current format. `init` should be idempotent.
+    init: func(last-run-version: option<string>, manifest-version: option<string>) -> result<_, string>;
 }
