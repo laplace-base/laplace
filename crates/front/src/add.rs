@@ -22,7 +22,7 @@ use wasm_dom as dom;
 use web_sys::HtmlInputElement;
 use wingy_hypertext::appearance::Appearance::*;
 use wingy_hypertext::attributes::CommonAttributeSetters;
-use wingy_hypertext::class::{CLUSTER, GAP_S, GAP_XS, HEADING_S, SIZE_SMALL, SPLIT, STACK};
+use wingy_hypertext::class::{GAP_S, HEADING_S, SIZE_SMALL, SPLIT, STACK};
 use wingy_hypertext::component::badge::Badge;
 use wingy_hypertext::component::button::Button;
 use wingy_hypertext::component::callout::Callout;
@@ -37,7 +37,7 @@ use wingy_hypertext_web::layout::dialog::close_dialog;
 use crate::nav::Page;
 use crate::notifications::{self, Kind};
 use crate::reply::Reply;
-use crate::{api, lapps, settings};
+use crate::{CLUSTER_GAP_XS, STACK_GAP_XS, api, lapps, settings};
 
 /// The dialog; `data-dialog="open add-lapp"` on an element opens it.
 pub const DIALOG_ID: &str = "add-lapp";
@@ -215,12 +215,12 @@ fn inspection_view(inspection: &LarInspection) -> impl Renderable + '_ {
     let new_vals = serde_json::json!({ "digest": inspection.digest, "action": "new" }).to_string();
 
     rsx! {
-        <div class=(STACK, " ", GAP_XS)>
-            <div class=(CLUSTER, " ", GAP_XS)>
+        <div class=STACK_GAP_XS>
+            <div class=CLUSTER_GAP_XS>
                 <span class=HEADING_S>(&inspection.title)</span>
                 <span class="lapp-version">(&inspection.version)</span>
             </div>
-            <div class=(CLUSTER, " ", GAP_XS, " lapp-identity")>
+            <div class=(CLUSTER_GAP_XS, " lapp-identity")>
                 @if let Some(id) = &inspection.id {
                     <span class="lapp-id">(id)</span>
                 }
@@ -242,7 +242,7 @@ fn inspection_view(inspection: &LarInspection) -> impl Renderable + '_ {
             </div>
         </div>
 
-        <div class=(STACK, " ", GAP_XS)>
+        <div class=STACK_GAP_XS>
             <strong>(t!("add.asks_for"))</strong>
             @if permissions.is_empty() && hosts.is_empty() && lapp_requests.is_empty() {
                 <span>(t!("add.asks_for_nothing"))</span>
@@ -262,7 +262,7 @@ fn inspection_view(inspection: &LarInspection) -> impl Renderable + '_ {
         </div>
 
         @for candidate in &inspection.options.candidates {
-            <div class=(STACK, " ", GAP_XS)>
+            <div class=STACK_GAP_XS>
                 <div class=(SPLIT, " ", GAP_S)>
                     <span>(t!("add.installed_lapp", name = candidate.name))</span>
                     @if candidate.can_update {
@@ -284,7 +284,7 @@ fn inspection_view(inspection: &LarInspection) -> impl Renderable + '_ {
             </div>
         }
 
-        <form class=(STACK, " ", GAP_XS) hx-post="/lar/install" hx-vals=(new_vals) hx-target=RESULT_SELECTOR hx-swap="innerHTML">
+        <form class=STACK_GAP_XS hx-post="/lar/install" hx-vals=(new_vals) hx-target=RESULT_SELECTOR hx-swap="innerHTML">
             (warnings(&inspection.options.new_lapp_warnings))
             // The button is at the right edge, as the update ones. The input has its label above it,
             // so the button is aligned with the bottom of the row — with the field itself.
@@ -296,7 +296,7 @@ fn inspection_view(inspection: &LarInspection) -> impl Renderable + '_ {
             // What a window has left at the origin of the name goes to the new lapp, unless it is
             // cleaned first. Always offered: the list of the leftovers can be wrong. Marked when it
             // names any.
-            <div class=(STACK, " ", GAP_XS)>
+            <div class=STACK_GAP_XS>
                 <Checkbox name="clean_web_data" value="true" checked=(!inspection.web_data_leftovers.is_empty())>
                     (t!("add.clean_web_data"))
                 </Checkbox>

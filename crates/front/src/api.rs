@@ -2,7 +2,7 @@ use laplace_front_api::http::Error;
 use laplace_front_api::{invoke_without_args, try_invoke, try_invoke_with_options};
 use laplace_settings::lapp::LappInfo;
 use laplace_settings::lapp::install::{InstallAction, LarInspection, RemovalInfo, Removed};
-use laplace_settings::lapp::update::UpdateQuery;
+use laplace_settings::lapp::update::{DataDirInfo, UpdateQuery};
 use serde::Serialize;
 use wasm_bindgen::closure::Closure;
 use wasm_bindgen::{JsCast, JsValue};
@@ -147,6 +147,22 @@ struct UpdateArgs<'a> {
 pub async fn update_lapp(query: &UpdateQuery) -> Result<LappInfo, Error> {
     let info = try_invoke("update_lapp", serde_wasm_bindgen::to_value(&UpdateArgs { query })?).await?;
     Ok(serde_wasm_bindgen::from_value(info)?)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DataDirArgs<'a> {
+    name: &'a str,
+    data_dir: Option<&'a str>,
+}
+
+/// What making `data_dir` the data directory of the lapp `name` is about; none is the default one.
+/// Nothing is changed.
+pub async fn data_dir_info(name: &str, data_dir: Option<&str>) -> Result<DataDirInfo, Error> {
+    let args = serde_wasm_bindgen::to_value(&DataDirArgs { name, data_dir })?;
+    Ok(serde_wasm_bindgen::from_value(
+        try_invoke("data_dir_info", args).await?,
+    )?)
 }
 
 /// Starts the backend of the lapp `name`, if it is not running: for a lapp without a window.

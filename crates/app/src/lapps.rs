@@ -21,6 +21,7 @@ use crate::outgoing::HttpAccess;
 use crate::wasi::{InstanceContext, WasiStates};
 
 pub mod actor;
+pub mod data_dir;
 pub mod error;
 pub mod install;
 pub mod manager;
@@ -92,7 +93,8 @@ impl LappEntry {
         self.back_status().stopping
     }
 
-    pub fn info(&self) -> LappInfo {
+    /// What the launcher shows of the lapp, whose data is in `data_root` by default.
+    pub fn info(&self, data_root: &Path) -> LappInfo {
         let user_settings = self.lapp.user_settings_read().clone();
         let status = self.back_status();
         LappInfo {
@@ -107,6 +109,7 @@ impl LappEntry {
                 .install
                 .as_ref()
                 .and_then(|install| laplace_lar::fingerprint_of_hex(install.publisher.as_deref()?)),
+            data_dir: user_settings.data_dir(data_root, self.lapp.name),
             user_settings,
             // What is on the disk next to the lapp is told by `State::lapp_info`.
             has_frontend: false,
@@ -258,14 +261,28 @@ impl Lapp {
         })
     }
 
-    /// Remembers next to the user decisions that the lapp has run with the version of its manifest.
-    pub(crate) fn remember_version(&self) {
+    /// Remembers next to the user decisions that the lapp has run with the version of its manifest
+    /// on the data of `started_in`, the data directory its instance was given. If the user has
+    /// chosen another directory since, nothing is remembered: the version is of the data, and that
+    /// of the new directory is what the change has left — reset or not.
+    pub(crate) fn remember_version(&self, data_root: &Path, started_in: &Path) {
         let version = self.manifest_settings.version();
         if self.user_settings_read().state.last_run_version.as_deref() == version {
             return;
         }
 
         let mut user_settings = self.user_settings_write();
+        if user_settings.data_dir(data_root, self.name) != started_in {
+            log::debug!(
+                "The version of lapp '{}' is not remembered: its data directory is not '{}' any more",
+                self.name,
+                started_in.display()
+            );
+            return;
+        }
+        if user_settings.state.last_run_version.as_deref() == version {
+            return;
+        }
         user_settings.state.last_run_version = version.map(Into::into);
 
         if let Err(err) = user_settings.save(&self.user_config_path) {

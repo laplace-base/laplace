@@ -8,7 +8,7 @@ use laplace_settings::lapp::LappInfo;
 use rust_i18n::t;
 use wingy_hypertext::appearance::Appearance::*;
 use wingy_hypertext::attributes::CommonAttributeSetters;
-use wingy_hypertext::class::{CLUSTER, GAP_L, GAP_S, GAP_XS, HEADING_L, ICON, SIZE_SMALL, SPLIT, STACK, START};
+use wingy_hypertext::class::{GAP_S, HEADING_L, ICON, SIZE_SMALL, SPLIT, START};
 use wingy_hypertext::component::badge::Badge;
 use wingy_hypertext::component::button::Button;
 use wingy_hypertext::htmx::HtmxSetters;
@@ -16,13 +16,15 @@ use wingy_hypertext::variant::Variant::*;
 
 use crate::nav::{self, Page};
 use crate::reply::Reply;
-use crate::{lapps, remove, settings};
+use crate::{CLUSTER_GAP_S, CLUSTER_GAP_XS, STACK_GAP_XL, STACK_GAP_XS, lapps, remove, settings};
 
 const STATUS_ID: &str = "lapp-status";
+const ABOUT_ID: &str = "lapp-about";
 
 pub async fn page(name: &str, reply: &mut Reply) {
-    match lapps::find(name).await {
-        Some(lapp) => reply.push(view(&lapp)),
+    let lapps = lapps::fetch(Some(reply)).await;
+    match lapps.iter().find(|lapp| lapp.name.as_str() == name) {
+        Some(lapp) => reply.push(view(lapp, &lapps)),
         None => reply.push(nav::not_found()),
     }
 }
@@ -33,7 +35,7 @@ pub fn status(lapp: &LappInfo, oob: bool) -> impl Renderable + '_ {
     let version = &lapp.manifest_settings.application.version;
     rsx! {
         <div id=STATUS_ID class=(SPLIT, " ", GAP_S) hx-swap-oob=[oob.then_some("true")]>
-            <div class=(CLUSTER, " ", GAP_S)>
+            <div class=CLUSTER_GAP_S>
                 (lapps::icon(lapp))
                 <span class=HEADING_L>(lapp.title())</span>
                 @if !version.is_empty() {
@@ -41,19 +43,35 @@ pub fn status(lapp: &LappInfo, oob: bool) -> impl Renderable + '_ {
                 }
                 (lapps::status(lapp))
             </div>
-            <div class=(CLUSTER, " ", GAP_XS)>(lapps::action_buttons(lapp))</div>
+            <div class=CLUSTER_GAP_XS>(lapps::action_buttons(lapp))</div>
         </div>
     }
 }
 
-fn view(lapp: &LappInfo) -> impl Renderable + '_ {
-    let manifest = &lapp.manifest_settings;
-    let tags = manifest.application.tags.as_deref().unwrap_or_default();
+/// What the lapp is, under the head of the page: its description and its tags as they are in
+/// effect — those of the user, else of the manifest — and its identity.
+pub fn about(lapp: &LappInfo, oob: bool) -> impl Renderable + '_ {
+    let tags = lapp.tags();
+
+    rsx! {
+        <div id=ABOUT_ID class=STACK_GAP_XS hx-swap-oob=[oob.then_some("true")]>
+            @if let Some(description) = lapp.description() {
+                <span class="lapp-description">(description)</span>
+            }
+            (identity(lapp))
+            @if !tags.is_empty() {
+                <div class=CLUSTER_GAP_XS>
+                    @for tag in tags {
+                        <Badge variant=Neutral appearance=Plain pill=true>(tag)</Badge>
+                    }
+                </div>
+            }
+        </div>
+    }
+}
+
+fn view<'a>(lapp: &'a LappInfo, lapps: &'a [LappInfo]) -> impl Renderable + 'a {
     let list = Page::Lapps.path();
-    let data_dir = lapp.user_settings.application.data_dir.as_ref().map_or_else(
-        || t!("settings.data_dir_default").into_owned(),
-        |dir| dir.display().to_string(),
-    );
 
     rsx! {
         <div>
@@ -70,22 +88,9 @@ fn view(lapp: &LappInfo) -> impl Renderable + '_ {
             </Button>
         </div>
         (status(lapp, false))
-        <div class=(STACK, " ", GAP_XS)>
-            @if let Some(description) = &manifest.application.description {
-                <span class="lapp-description">(description)</span>
-            }
-            (identity(lapp))
-            @if !tags.is_empty() {
-                <div class=(CLUSTER, " ", GAP_XS)>
-                    @for tag in tags {
-                        <Badge variant=Neutral appearance=Plain pill=true>(tag)</Badge>
-                    }
-                </div>
-            }
-        </div>
-        <div class=(STACK, " ", GAP_L, " lapp-settings")>
-            (settings::sections(lapp))
-            <span class="lapp-settings-label">(t!("settings.data_dir", dir = data_dir))</span>
+        (about(lapp, false))
+        <div class=(STACK_GAP_XL, " lapp-settings")>
+            (settings::sections(lapp, lapps))
             // The dialog asks before anything is removed.
             <div>
                 <Button
@@ -110,7 +115,7 @@ fn identity(lapp: &LappInfo) -> impl Renderable + '_ {
     let publisher = lapp.manifest_settings.application.publisher.as_deref();
 
     rsx! {
-        <div class=(CLUSTER, " ", GAP_XS, " lapp-identity")>
+        <div class=(CLUSTER_GAP_XS, " lapp-identity")>
             <span>(lapp.name.as_str())</span>
             @if let Some(id) = installed.id() {
                 <span class="lapp-id">(id)</span>

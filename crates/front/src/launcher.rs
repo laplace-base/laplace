@@ -6,14 +6,14 @@ use iconic::fontawesome;
 use rust_i18n::t;
 use wingy_hypertext::appearance::Appearance::*;
 use wingy_hypertext::attributes::CommonAttributeSetters;
-use wingy_hypertext::class::{CLUSTER, GAP_S, GAP_XS, HEADING_M, ICON, SIZE_SMALL, STACK, START};
+use wingy_hypertext::class::{HEADING_M, ICON, SIZE_SMALL, START};
 use wingy_hypertext::component::button::Button;
 use wingy_hypertext::component::color_scheme_selector::{ColorSchemeLabelSetters, ColorSchemeRadioGroup};
 use wingy_hypertext::htmx::HtmxSetters;
 use wingy_hypertext::link::LinkSetters;
 use wingy_hypertext::link::Target::*;
 
-use crate::ROOT_SELECTOR;
+use crate::{CLUSTER_GAP_XS, ROOT_SELECTOR, STACK_GAP_S};
 
 /// The action that chooses the language; its answer is the whole launcher anew.
 pub const LANG_PATH: &str = "/lang";
@@ -32,9 +32,9 @@ pub fn page() -> impl Renderable {
 
     rsx! {
         <h2 class=HEADING_M>(t!("nav.settings"))</h2>
-        <section class=(STACK, " ", GAP_S)>
+        <section class=STACK_GAP_S>
             <strong>(t!("menu.language"))</strong>
-            <div class=(CLUSTER, " ", GAP_XS)>
+            <div class=CLUSTER_GAP_XS>
                 @for (is_current, name, vals) in &langs {
                     <Button
                         class=SIZE_SMALL

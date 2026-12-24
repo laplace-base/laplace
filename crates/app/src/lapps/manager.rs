@@ -5,7 +5,8 @@ use std::{fs, thread};
 
 use laplace_domain::lapp::name::{GlobalLappNames, LappName, LappNameError};
 use laplace_settings::laplace::{LappsSettings, default_runtime_threads};
-use laplace_settings::lapp::update::UpdateQuery;
+use laplace_settings::lapp::file::LappSettingsError;
+use laplace_settings::lapp::update::{Choice, UpdateQuery};
 use laplace_settings::lapp::{LappInfo, LappSide};
 use papaya::HashMap;
 use tokio::runtime::{Handle, Runtime};
@@ -224,9 +225,14 @@ impl LappsManager {
 
     /// The registered lapps, sorted by name.
     pub fn lapps(&self) -> Vec<LappInfo> {
-        let mut lapps: Vec<_> = self.lapps.pin().values().map(|lapp| lapp.info()).collect();
+        let mut lapps: Vec<_> = self.lapps.pin().values().map(|lapp| self.info(lapp)).collect();
         lapps.sort_by(|a, b| a.name.cmp(&b.name));
         lapps
+    }
+
+    /// What the launcher shows of the lapp `entry`.
+    pub fn info(&self, entry: &LappEntry) -> LappInfo {
+        entry.info(&self.settings.data_root)
     }
 
     /// The lapp `name`, if a window may be opened for it.
@@ -278,7 +284,6 @@ impl LappsManager {
     ///
     /// The actor of the caller takes no part: the request waits in the queue of the target only.
     pub async fn request_lapp(&self, caller: &str, requested: &str, request: Request) -> LappResult<Response> {
-        let requested = self.existing(requested)?.name();
         let caller_lapp = self.existing(caller)?.lapp().clone();
         let caller = caller_lapp.name();
 
@@ -286,6 +291,8 @@ impl LappsManager {
         let method = http::convert::to_method_name(&request.method);
         let path = request.uri.path_and_query.split('?').next().unwrap_or_default();
 
+        // The lapp the manifest asks for need not be on this device under that name: the user binds
+        // the name to the lapp that is.
         let target = {
             let caller_user_settings = caller_lapp.user_settings_read();
             if !caller_user_settings.enabled() {
@@ -293,18 +300,19 @@ impl LappsManager {
             }
 
             caller_user_settings
-                .outgoing_target(&caller_lapp.manifest_settings, requested.as_str(), method, path)
+                .outgoing_target(&caller_lapp.manifest_settings, requested, method, path)
                 .map(str::to_owned)
-                .ok_or_else(|| {
-                    deny(
+                .ok_or_else(|| match self.name(requested) {
+                    Some(requested) => deny(
                         requested,
                         format!("{method} {path} is not an outgoing request it is allowed"),
-                    )
+                    ),
+                    None => LappError::NotFound(requested.into()),
                 })?
         };
 
         // The lapp the manifest asks for, if the user has bound it to another one.
-        let bound = if target == requested.as_str() {
+        let bound = if target == requested {
             String::new()
         } else {
             format!(" (bound to '{requested}' of its manifest)")
@@ -389,22 +397,40 @@ impl LappsManager {
 
     /// Applies `query` to the user settings of its lapp, saves them and returns the applied part.
     ///
-    /// Disabling the lapp or changing its permissions, hosts or call deadline stops its running
-    /// backend; the next one is started as usual, on the first request.
+    /// A change that cannot be made is refused as a whole ([`LappError::Refused`]), and the
+    /// decisions stay as they are; so they do if the data directory the change names cannot be made
+    /// or written to.
+    ///
+    /// Disabling the lapp or changing its permissions, hosts, call deadline or data directory stops
+    /// its running backend; the next one is started as usual, on the first request. The rules of the
+    /// requests between lapps are read on every request, so they stop nothing.
     pub async fn update_lapp(&self, query: UpdateQuery) -> LappResult<(Arc<LappEntry>, UpdateQuery)> {
         let entry = self.existing(&query.lapp_name)?;
         let lapp = entry.lapp();
 
+        if let Some(Choice::Set(data_dir)) = &query.data_dir
+            && lapp.user_settings_read().application.data_dir.as_ref() != Some(data_dir)
+        {
+            self.prepare_data_dir(lapp.name(), data_dir)?;
+        }
+
         let updated = {
             let mut user_settings = lapp.user_settings_write();
 
-            // Changed in a copy, so that a failed save leaves the registry as the file is.
+            // Changed in a copy, so that a failed save leaves the registry as the file is. The
+            // directory and the version of its data go under this one lock and into one file.
             let mut changed = user_settings.clone();
             let updated = changed
                 .update(query, &lapp.manifest_settings, &lapp.user_config_path)
-                .map_err(|error| LappError::SaveUserSettings {
-                    path: lapp.user_config_path.clone(),
-                    error,
+                .map_err(|error| match error {
+                    LappSettingsError::Refused(reason) => LappError::Refused {
+                        name: lapp.name(),
+                        reason,
+                    },
+                    error => LappError::SaveUserSettings {
+                        path: lapp.user_config_path.clone(),
+                        error,
+                    },
                 })?;
             *user_settings = changed;
             updated
@@ -414,6 +440,7 @@ impl LappsManager {
             || updated.allow_permission.is_some()
             || updated.deny_permission.is_some()
             || updated.call_timeout_ms.is_some()
+            || updated.data_dir.is_some()
             || updated.changes_hosts_of(LappSide::Back);
 
         if stops {

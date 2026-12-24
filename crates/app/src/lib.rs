@@ -88,7 +88,7 @@ impl State {
     /// What the launcher shows of the lapp `entry`, with what is on the disk next to it: whether
     /// it has a frontend and an icon.
     pub fn lapp_info(&self, entry: &LappEntry) -> laplace_settings::lapp::LappInfo {
-        self.with_files(entry.info())
+        self.with_files(self.lapps.info(entry))
     }
 
     /// `info` of a lapp with what is on the disk next to it.
@@ -304,6 +304,7 @@ fn start(lang: Lang, lapps: LappsManager, assets: FsStoredAssets) {
             api::laplace::set_lang,
             api::laplace::get_lapps,
             api::laplace::update_lapp,
+            api::laplace::data_dir_info,
             api::laplace::open_lapp,
             api::laplace::start_lapp,
             api::laplace::stop_lapp,

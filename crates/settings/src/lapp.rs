@@ -8,7 +8,7 @@ use strum::FromRepr;
 
 use crate::lapp::access::{BackPermission, FrontPermission, Permission};
 use crate::lapp::network::Network;
-use crate::lapp::update::{HttpHostUpdate, UpdateQuery};
+use crate::lapp::update::{HttpHostUpdate, LappRequestUpdate, LappTargetUpdate, RequestDirection, UpdateQuery};
 
 pub mod access;
 #[cfg(feature = "io")]
@@ -248,7 +248,7 @@ pub struct BackHttpSettings {
     pub hosts: HttpHosts,
 
     /// The methods of the hosts without methods of their own.
-    #[serde(default, skip_serializing_if = "HttpMethods::is_empty")]
+    #[serde(default, skip_serializing_if = "HttpMethods::is_all")]
     pub methods: HttpMethods,
 
     /// In a manifest: the user may allow hosts it does not list.
@@ -285,7 +285,7 @@ impl BackHttpSettings {
             user_hosts,
             timeout_ms,
         } = self;
-        hosts.is_empty() && methods.is_empty() && !*user_hosts && Self::is_timeout_default(timeout_ms)
+        hosts.is_empty() && methods.is_all() && !*user_hosts && Self::is_timeout_default(timeout_ms)
     }
 
     const fn is_timeout_default(timeout_ms: &u64) -> bool {
@@ -403,6 +403,16 @@ pub enum HttpMethod {
 }
 
 impl HttpMethod {
+    pub const ALL: [Self; 7] = [
+        Self::Get,
+        Self::Head,
+        Self::Post,
+        Self::Put,
+        Self::Delete,
+        Self::Patch,
+        Self::Options,
+    ];
+
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Get => "GET",
@@ -438,6 +448,20 @@ impl HttpMethods {
 
     pub const fn is_empty(&self) -> bool {
         matches!(self, Self::List(methods) if methods.is_empty())
+    }
+
+    /// Whether these are any methods, which is what they are when not written.
+    pub const fn is_all(&self) -> bool {
+        matches!(self, Self::All)
+    }
+
+    /// Whether every method of `other` is among these.
+    pub fn covers(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::All, _) => true,
+            (Self::List(_), Self::All) => false,
+            (Self::List(these), Self::List(those)) => those.iter().all(|method| these.contains(method)),
+        }
     }
 
     /// The methods among both.
@@ -501,9 +525,17 @@ pub enum HostTarget {
 }
 
 impl HostTarget {
+    /// Whether `host` reads as a host of an entry: `host`, `host:port`, `*.domain`, an address.
+    pub fn is_host(host: &str) -> bool {
+        !host.is_empty()
+            && host
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'*' | b':' | b'[' | b']'))
+    }
+
     /// Whether the entry of the user `self` is a choice of the entry of the manifest `asked`: the same
     /// host, or a network and ports inside its own.
-    fn is_within(&self, asked: &Self) -> bool {
+    pub fn is_within(&self, asked: &Self) -> bool {
         match (self, asked) {
             (Self::Host(host), Self::Host(asked)) => host.eq_ignore_ascii_case(asked),
             (
@@ -549,6 +581,32 @@ impl<M> HostEntry<M> {
         match &self.target {
             HostTarget::Host(host) => Some(host),
             HostTarget::Network { .. } => None,
+        }
+    }
+}
+
+impl HttpHostEntry {
+    /// Whether the user may have the entry among the hosts of `side`, whatever the manifest asks
+    /// for: a frontend entry is a host without methods, and an entry that lets nothing through — no
+    /// methods or no ports — is not one.
+    pub fn check(&self, side: LappSide) -> Result<(), String> {
+        match &self.target {
+            HostTarget::Host(host) if !HostTarget::is_host(host) => return Err(format!("'{host}' is not a host")),
+            HostTarget::Host(_) => {},
+            HostTarget::Network { .. } if side == LappSide::Front => {
+                return Err("a frontend entry is a host, not a network".into());
+            },
+            HostTarget::Network { ports, .. } => {
+                if ports.as_ref().is_some_and(Vec::is_empty) {
+                    return Err("the entry has no ports: it is to be denied instead".into());
+                }
+            },
+        }
+
+        match &self.methods {
+            Some(_) if side == LappSide::Front => Err("a frontend entry has no methods".into()),
+            Some(methods) if methods.is_empty() => Err("the entry has no methods: it is to be denied instead".into()),
+            _ => Ok(()),
         }
     }
 }
@@ -759,7 +817,16 @@ impl LappRequestRule {
             }
     }
 
-    fn validate(&self) -> Result<(), String> {
+    /// Whether every request of `other` is one of this rule.
+    pub fn covers(&self, other: &Self) -> bool {
+        self.methods.covers(&other.methods)
+            && match self.request.strip_suffix('*') {
+                Some(prefix) => other.request.starts_with(prefix),
+                None => self.request == other.request,
+            }
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
         let path = self.request.strip_suffix('*').unwrap_or(&self.request);
 
         if !path.starts_with('/') {
@@ -774,8 +841,8 @@ impl LappRequestRule {
     }
 }
 
-/// The rules of `direction` about the lapp `lapp_name` among `requests`.
-fn lapp_request_rules<'a>(
+/// The outgoing or the incoming rules about the lapp `lapp_name` among `requests`.
+pub fn lapp_request_rules<'a>(
     requests: &'a [LappRequestsSettings],
     lapp_name: &'a str,
     outgoing: bool,
@@ -812,6 +879,30 @@ impl LappRequestsSettings {
     /// The local name of the lapp the requests are about.
     pub fn target(&self) -> &str {
         self.target.as_deref().unwrap_or(&self.lapp_name)
+    }
+
+    /// Whether the entry is about the requests to the lapp `lapp_name` of the manifest. One of
+    /// incoming rules alone is not: its `lapp_name` is the local name of the lapp that sends them.
+    pub fn is_outgoing(&self) -> bool {
+        self.outgoing.is_some() || self.target.is_some()
+    }
+
+    fn rules_mut(&mut self, direction: RequestDirection) -> &mut Option<Vec<LappRequestRule>> {
+        match direction {
+            RequestDirection::Incoming => &mut self.incoming,
+            RequestDirection::Outgoing => &mut self.outgoing,
+        }
+    }
+
+    /// Whether the entry says nothing.
+    fn is_vain(&self) -> bool {
+        let Self {
+            lapp_name: _,
+            target,
+            incoming,
+            outgoing,
+        } = self;
+        target.is_none() && incoming.is_none() && outgoing.is_none()
     }
 }
 
@@ -860,11 +951,12 @@ impl LappSettings {
                 ));
             }
 
-            // One lapp of the manifest is one lapp on this device.
-            if let Some(other) = self
-                .lapp_requests
-                .iter()
-                .find(|other| other.lapp_name == requests.lapp_name && other.target() != requests.target())
+            // One lapp of the manifest is one lapp on this device. The incoming rules do not count:
+            // they are about the lapp of this device that has the name.
+            if requests.is_outgoing()
+                && let Some(other) = self.lapp_requests.iter().find(|other| {
+                    other.is_outgoing() && other.lapp_name == requests.lapp_name && other.target() != requests.target()
+                })
             {
                 return Err(format!(
                     "the requests to '{}' have two targets: '{}' and '{}'",
@@ -936,8 +1028,6 @@ impl LappUserSettings {
         // Nothing is known of a lapp without decisions — it may be a copy put under a name that was
         // used before — so its window starts on a clean origin.
         settings.application.clean_web_data = true;
-        settings.application.title = Some(manifest.application.title.clone()).filter(|title| !title.is_empty());
-        settings.application.description = manifest.application.description.clone();
         if manifest
             .required
             .permissions
@@ -1013,8 +1103,22 @@ impl LappUserSettings {
 
     /// Applies `query` and returns the part of it that has changed something.
     ///
-    /// A permission the manifest does not require is not allowed, unless it is implicit.
-    pub fn apply(&mut self, mut query: UpdateQuery, manifest: &LappManifestSettings) -> UpdateQuery {
+    /// A change that cannot be made is refused as a whole, with the reason, and the decisions stay
+    /// as they are: a permission, a host or an outgoing rule the manifest does not ask for, an entry
+    /// or a rule that is not one. What is applied passes [`LappSettings::validate`], so the file it
+    /// is saved to is read back.
+    pub fn apply(&mut self, query: UpdateQuery, manifest: &LappManifestSettings) -> Result<UpdateQuery, String> {
+        let mut changed = self.clone();
+        let updated = changed.apply_parts(query, manifest)?;
+        changed.allowed.validate()?;
+
+        if updated.is_applied() {
+            *self = changed;
+        }
+        Ok(updated)
+    }
+
+    fn apply_parts(&mut self, mut query: UpdateQuery, manifest: &LappManifestSettings) -> Result<UpdateQuery, String> {
         if let Some(enabled) = query.enabled {
             if self.enabled() != enabled {
                 self.set_enabled(enabled);
@@ -1029,6 +1133,61 @@ impl LappUserSettings {
             } else {
                 query.autoload = None;
             }
+        }
+
+        // An empty text is the one of the manifest.
+        let text = |text: String| Some(text.trim().to_owned()).filter(|text| !text.is_empty());
+
+        if let Some(title) = query.title.take().map(text)
+            && self.application.title != title
+        {
+            query.title = Some(title.clone().unwrap_or_default());
+            self.application.title = title;
+        }
+
+        if let Some(description) = query.description.take().map(text)
+            && self.application.description != description
+        {
+            query.description = Some(description.clone().unwrap_or_default());
+            self.application.description = description;
+        }
+
+        if let Some(tags) = query.tags.take() {
+            let tags = tags.into_option().map(|tags| {
+                let mut unique: Vec<String> = Vec::new();
+                for tag in tags.iter().map(|tag| tag.trim()).filter(|tag| !tag.is_empty()) {
+                    if !unique.iter().any(|known| known == tag) {
+                        unique.push(tag.to_owned());
+                    }
+                }
+                unique
+            });
+
+            if self.application.tags != tags {
+                query.tags = Some(tags.clone().into());
+                self.application.tags = tags;
+            }
+        }
+
+        let asks_data_dir = query.data_dir.is_some();
+        if let Some(data_dir) = query.data_dir.take() {
+            let data_dir = data_dir.into_option();
+            if data_dir.as_ref().is_some_and(|dir| dir.as_os_str().is_empty()) {
+                return Err("the data directory is an empty path".into());
+            }
+
+            if self.application.data_dir != data_dir {
+                query.data_dir = Some(data_dir.clone().into());
+                self.application.data_dir = data_dir;
+            }
+        }
+
+        // The version is of the data, so it is forgotten only when the data becomes another one.
+        if query.reset_last_run_version {
+            if !asks_data_dir {
+                return Err("the version of the last run is reset only with a change of the data directory".into());
+            }
+            query.reset_last_run_version = query.data_dir.is_some() && self.state.last_run_version.take().is_some();
         }
 
         if let Some(clean_web_data) = query.clean_web_data {
@@ -1049,11 +1208,16 @@ impl LappUserSettings {
             }
         }
 
-        if let Some(permission) = query.allow_permission
-            && !((permission.is_implicit() || manifest.required.permissions.contains(permission))
-                && self.allow(permission))
-        {
-            query.allow_permission = None;
+        if let Some(permission) = query.allow_permission {
+            if !(permission.is_implicit() || manifest.required.permissions.contains(permission)) {
+                return Err(format!(
+                    "the manifest does not ask for the permission '{}'",
+                    permission.as_str()
+                ));
+            }
+            if !self.allow(permission) {
+                query.allow_permission = None;
+            }
         }
 
         if let Some(permission) = query.deny_permission
@@ -1063,18 +1227,36 @@ impl LappUserSettings {
         }
 
         if let Some(update) = &query.allow_http_host
-            && !self.allow_http_host(update, manifest)
+            && !self.allow_http_host(update, manifest)?
         {
             query.allow_http_host = None;
         }
 
         if let Some(update) = &query.deny_http_host
-            && !self.deny_http_host(update, manifest)
+            && !self.deny_http_host(update, manifest)?
         {
             query.deny_http_host = None;
         }
 
-        query
+        if let Some(update) = &query.allow_lapp_request
+            && !self.allow_lapp_request(update, manifest)?
+        {
+            query.allow_lapp_request = None;
+        }
+
+        if let Some(update) = &query.deny_lapp_request
+            && !self.deny_lapp_request(update)
+        {
+            query.deny_lapp_request = None;
+        }
+
+        if let Some(update) = &query.lapp_request_target
+            && !self.set_lapp_request_target(update, manifest)?
+        {
+            query.lapp_request_target = None;
+        }
+
+        Ok(query)
     }
 
     fn allowed_hosts_mut(&mut self, side: LappSide) -> &mut HttpHosts {
@@ -1084,10 +1266,15 @@ impl LappUserSettings {
         }
     }
 
-    /// Allows the host entry of `update`, or replaces the one of the same host or network; `"all"`
-    /// only if the manifest asks for it. An entry outside of the manifest needs its `user_hosts`, and
-    /// a front entry is a host without methods. Whether anything has changed.
-    pub fn allow_http_host(&mut self, update: &HttpHostUpdate, manifest: &LappManifestSettings) -> bool {
+    /// Allows the host entry of `update`, or replaces the one of the same host or network — or the
+    /// one `update` names; `"all"` only if the manifest asks for any host. An entry outside of the
+    /// manifest needs its `user_hosts`, and a front entry is a host without methods. Whether anything
+    /// has changed; what cannot be allowed is refused, and nothing changes then.
+    pub fn allow_http_host(
+        &mut self,
+        update: &HttpHostUpdate,
+        manifest: &LappManifestSettings,
+    ) -> Result<bool, String> {
         let (required_hosts, required_user_hosts) = manifest.required.network.http.hosts(update.side);
         let allowed_hosts = self.allowed_hosts_mut(update.side);
 
@@ -1095,16 +1282,17 @@ impl LappUserSettings {
         let any_host = required_user_hosts || matches!(required_hosts, HttpHosts::All);
 
         let Some(entry) = &update.entry else {
-            if !any_host || *allowed_hosts == HttpHosts::All {
-                return false;
+            if !any_host {
+                return Err("the manifest does not ask for any host".into());
+            }
+            if *allowed_hosts == HttpHosts::All {
+                return Ok(false);
             }
             *allowed_hosts = HttpHosts::All;
-            return true;
+            return Ok(true);
         };
 
-        if update.side == LappSide::Front && (entry.methods.is_some() || entry.host().is_none()) {
-            return false;
-        }
+        entry.check(update.side)?;
         let permitted = match required_hosts {
             HttpHosts::All => true,
             HttpHosts::List(asked) => {
@@ -1112,79 +1300,251 @@ impl LappUserSettings {
             },
         };
         if !permitted {
-            return false;
+            return Err("the manifest does not ask for this host".into());
         }
 
         if *allowed_hosts == HttpHosts::All {
             // Any host has every entry already.
             if any_host {
-                return false;
+                return Ok(false);
             }
             // "all" is every entry of the manifest: it turns into them only if one of them changes,
             // so that an unchanged "all" still takes the entries of a newer manifest.
             let HttpHosts::List(asked) = required_hosts else {
-                return false;
+                return Ok(false);
             };
             if asked
                 .iter()
                 .any(|asked| asked.target.is_same(&entry.target) && asked == entry)
             {
-                return false;
+                return Ok(false);
             }
             *allowed_hosts = required_hosts.clone();
         }
         let HttpHosts::List(entries) = allowed_hosts else {
-            return false;
+            return Ok(false);
         };
 
-        match entries.iter_mut().find(|allowed| allowed.target.is_same(&entry.target)) {
-            Some(existing) if existing == entry => false,
-            Some(existing) => {
-                *existing = entry.clone();
-                true
-            },
-            None => {
-                entries.push(entry.clone());
-                true
-            },
+        // The entry takes the place of another one, and of the one of its own host or network.
+        if let Some(replaced) = &update.replaces
+            && !replaced.target.is_same(&entry.target)
+            && let Some(at) = entries
+                .iter()
+                .position(|allowed| allowed.target.is_same(&replaced.target))
+        {
+            entries[at] = entry.clone();
+            let mut index = 0;
+            entries.retain(|allowed| {
+                index += 1;
+                index - 1 == at || !allowed.target.is_same(&entry.target)
+            });
+            return Ok(true);
         }
+
+        Ok(
+            match entries.iter_mut().find(|allowed| allowed.target.is_same(&entry.target)) {
+                Some(existing) if existing == entry => false,
+                Some(existing) => {
+                    *existing = entry.clone();
+                    true
+                },
+                None => {
+                    entries.push(entry.clone());
+                    true
+                },
+            },
+        )
     }
 
     /// Denies the host entry of `update` — the one of the same host or network — or `"all"`.
-    /// Whether anything has changed.
-    pub fn deny_http_host(&mut self, update: &HttpHostUpdate, manifest: &LappManifestSettings) -> bool {
+    /// Whether anything has changed. One host is not denied of any host, which is refused.
+    pub fn deny_http_host(&mut self, update: &HttpHostUpdate, manifest: &LappManifestSettings) -> Result<bool, String> {
         let (requested, user_hosts) = manifest.required.network.http.hosts(update.side);
         let allowed = self.allowed_hosts_mut(update.side);
 
         let Some(entry) = &update.entry else {
             if *allowed != HttpHosts::All {
-                return false;
+                return Ok(false);
             }
             *allowed = HttpHosts::new();
-            return true;
+            return Ok(true);
         };
 
         if *allowed == HttpHosts::All {
             // One host is not denied of any host: "all" is to be denied as a whole then.
-            if user_hosts {
-                return false;
-            }
             let HttpHosts::List(asked) = requested else {
-                return false;
+                return Err("any host is allowed: it is to be denied as a whole".into());
             };
+            if user_hosts {
+                return Err("any host is allowed: it is to be denied as a whole".into());
+            }
             // "all" turns into the entries of the manifest only if one of them goes.
             if !asked.iter().any(|asked| asked.target.is_same(&entry.target)) {
-                return false;
+                return Ok(false);
             }
             *allowed = requested.clone();
         }
         let HttpHosts::List(entries) = allowed else {
-            return false;
+            return Ok(false);
         };
 
         let before = entries.len();
         entries.retain(|allowed| !allowed.target.is_same(&entry.target));
-        entries.len() != before
+        Ok(entries.len() != before)
+    }
+
+    /// The rules of `direction` about the lapp `lapp_name`, in the entry that has such rules already,
+    /// or in the first one about the lapp, or in a new one.
+    fn lapp_request_rules_mut(&mut self, lapp_name: &str, direction: RequestDirection) -> &mut Vec<LappRequestRule> {
+        let entries = &mut self.allowed.lapp_requests;
+        let about = |entry: &LappRequestsSettings| entry.lapp_name == lapp_name;
+        let has_rules = |entry: &LappRequestsSettings| match direction {
+            RequestDirection::Incoming => entry.incoming.is_some(),
+            RequestDirection::Outgoing => entry.is_outgoing(),
+        };
+
+        let at = entries
+            .iter()
+            .position(|entry| about(entry) && has_rules(entry))
+            .or_else(|| entries.iter().position(about))
+            .unwrap_or_else(|| {
+                entries.push(LappRequestsSettings {
+                    lapp_name: lapp_name.into(),
+                    ..Default::default()
+                });
+                entries.len() - 1
+            });
+        entries[at].rules_mut(direction).get_or_insert_default()
+    }
+
+    /// Takes away the lists without rules and the entries that say nothing.
+    fn tidy_lapp_requests(&mut self) {
+        for entry in &mut self.allowed.lapp_requests {
+            for rules in [&mut entry.incoming, &mut entry.outgoing] {
+                if rules.as_ref().is_some_and(Vec::is_empty) {
+                    *rules = None;
+                }
+            }
+        }
+        self.allowed.lapp_requests.retain(|entry| !entry.is_vain());
+    }
+
+    /// Allows the rule of `update`: an outgoing one as the manifest asks for it, an incoming one for a
+    /// lapp of this device. Whether anything has changed.
+    pub fn allow_lapp_request(
+        &mut self,
+        update: &LappRequestUpdate,
+        manifest: &LappManifestSettings,
+    ) -> Result<bool, String> {
+        let LappRequestUpdate {
+            direction,
+            lapp_name,
+            rule,
+        } = update;
+        let outgoing = *direction == RequestDirection::Outgoing;
+
+        rule.validate()?;
+        if rule.methods.is_empty() {
+            return Err(format!("the lapp request '{}' has no methods", rule.request));
+        }
+        if outgoing {
+            if !lapp_request_rules(&manifest.required.lapp_requests, lapp_name, true).any(|asked| asked == rule) {
+                return Err(format!(
+                    "the manifest does not ask for the request '{}' to '{lapp_name}'",
+                    rule.request
+                ));
+            }
+        } else if let Err(err) = LappName::validate(lapp_name) {
+            return Err(format!("the caller '{lapp_name}' is not a valid lapp name: {err}"));
+        }
+
+        if lapp_request_rules(&self.allowed.lapp_requests, lapp_name, outgoing).any(|allowed| allowed == rule) {
+            return Ok(false);
+        }
+        self.lapp_request_rules_mut(lapp_name, *direction).push(rule.clone());
+        Ok(true)
+    }
+
+    /// Denies the rule of `update`; an outgoing one with every allowed rule that lets its requests
+    /// through. Whether anything has changed.
+    pub fn deny_lapp_request(&mut self, update: &LappRequestUpdate) -> bool {
+        let LappRequestUpdate {
+            direction,
+            lapp_name,
+            rule,
+        } = update;
+        let outgoing = *direction == RequestDirection::Outgoing;
+        let mut changed = false;
+
+        for entry in &mut self.allowed.lapp_requests {
+            if entry.lapp_name == *lapp_name
+                && let Some(rules) = entry.rules_mut(*direction)
+            {
+                let before = rules.len();
+                rules.retain(|allowed| !(allowed == rule || outgoing && allowed.covers(rule)));
+                changed |= rules.len() != before;
+            }
+        }
+
+        if changed {
+            self.tidy_lapp_requests();
+        }
+        changed
+    }
+
+    /// Binds the lapp `lapp_name` of the manifest to a lapp of this device, in every entry about the
+    /// requests to it. Whether anything has changed.
+    pub fn set_lapp_request_target(
+        &mut self,
+        update: &LappTargetUpdate,
+        manifest: &LappManifestSettings,
+    ) -> Result<bool, String> {
+        let lapp_name = update.lapp_name.as_str();
+        let target = update.target.as_deref().filter(|target| *target != lapp_name);
+
+        if let Some(target) = target
+            && let Err(err) = LappName::validate(target)
+        {
+            return Err(format!(
+                "the lapp request target '{target}' is not a valid lapp name: {err}"
+            ));
+        }
+
+        let mut bound = false;
+        let mut changed = false;
+        for entry in &mut self.allowed.lapp_requests {
+            if entry.lapp_name == lapp_name && entry.is_outgoing() {
+                bound = true;
+                if entry.target.as_deref() != target {
+                    entry.target = target.map(Into::into);
+                    changed = true;
+                }
+            }
+        }
+
+        if !bound {
+            let asked = manifest
+                .required
+                .lapp_requests
+                .iter()
+                .any(|asked| asked.lapp_name == lapp_name);
+            if !asked {
+                return Err(format!("the manifest does not ask for requests to '{lapp_name}'"));
+            }
+            if let Some(target) = target {
+                self.allowed.lapp_requests.push(LappRequestsSettings {
+                    lapp_name: lapp_name.into(),
+                    target: Some(target.into()),
+                    ..Default::default()
+                });
+                changed = true;
+            }
+        }
+
+        if changed {
+            self.tidy_lapp_requests();
+        }
+        Ok(changed)
     }
 
     /// The local name of the lapp the frontend of this lapp, of `manifest`, sends `method path` to,
@@ -1396,6 +1756,10 @@ pub struct LappInfo {
     /// Whether the lapp has an icon, `icon.png` next to its manifest.
     #[serde(default)]
     pub has_icon: bool,
+
+    /// The data directory of the lapp as it is in effect: the one of the user, or the default one.
+    #[serde(default)]
+    pub data_dir: PathBuf,
 }
 
 impl LappInfo {
@@ -1415,6 +1779,26 @@ impl LappInfo {
             .into_iter()
             .find(|title| !title.is_empty())
             .unwrap_or(&self.name)
+    }
+
+    /// The description of the lapp: the user's one, else the manifest one.
+    pub fn description(&self) -> Option<&str> {
+        [
+            &self.user_settings.application.description,
+            &self.manifest_settings.application.description,
+        ]
+        .into_iter()
+        .find_map(|description| description.as_deref().filter(|description| !description.is_empty()))
+    }
+
+    /// The tags of the lapp: those of the user — no tags, if the user says so — else the manifest ones.
+    pub fn tags(&self) -> &[String] {
+        self.user_settings
+            .application
+            .tags
+            .as_deref()
+            .or(self.manifest_settings.application.tags.as_deref())
+            .unwrap_or_default()
     }
 
     pub fn effective_permissions(&self) -> PermissionsSettings {
@@ -1768,8 +2152,9 @@ mod tests {
         ]));
         assert!(user.enabled());
         assert!(!user.autoload());
-        assert_eq!(user.title(), "Test");
-        assert_eq!(user.application.description.as_deref(), Some("A test lapp"));
+        // The title and the description stay those of the manifest, whatever it becomes.
+        assert_eq!(user.application.title, None);
+        assert_eq!(user.application.description, None);
         assert_eq!(user.allowed.permissions, PermissionsSettings {
             front: vec![FrontPermission::InvokeBack],
             back: vec![],
@@ -1959,14 +2344,14 @@ mod tests {
         let mut user = LappUserSettings::new(&manifest);
 
         let set = UpdateQuery::new("test").call_timeout_ms(500);
-        assert_eq!(user.apply(set.clone(), &manifest), set);
+        assert_eq!(user.apply(set.clone(), &manifest).unwrap(), set);
         assert_eq!(user.application.call_timeout_ms, Some(500));
-        assert!(!user.apply(set, &manifest).is_applied());
+        assert!(!user.apply(set, &manifest).unwrap().is_applied());
 
         let unset = UpdateQuery::new("test").call_timeout_ms(0);
-        assert!(user.apply(unset.clone(), &manifest).is_applied());
+        assert!(user.apply(unset.clone(), &manifest).unwrap().is_applied());
         assert_eq!(user.application.call_timeout_ms, None);
-        assert!(!user.apply(unset, &manifest).is_applied());
+        assert!(!user.apply(unset, &manifest).unwrap().is_applied());
     }
 
     #[test]
@@ -1980,7 +2365,7 @@ mod tests {
             .allow_permission(BackPermission::Database)
             .deny_permission(FrontPermission::InvokeBack);
         assert_eq!(
-            user.apply(query, &manifest),
+            user.apply(query, &manifest).unwrap(),
             UpdateQuery::new("test")
                 .autoload(true)
                 .allow_permission(BackPermission::Database)
@@ -1993,7 +2378,7 @@ mod tests {
         let query = UpdateQuery::new("test")
             .allow_permission(BackPermission::Database)
             .deny_permission(BackPermission::Tcp);
-        assert!(!user.apply(query, &manifest).is_applied());
+        assert!(!user.apply(query, &manifest).unwrap().is_applied());
     }
 
     #[test]
@@ -2001,17 +2386,30 @@ mod tests {
         let manifest = lapp_settings(&[], &[]);
         let mut user = LappUserSettings::new(&manifest);
 
-        let updated = user.apply(
-            UpdateQuery::new("test").allow_permission(BackPermission::Http),
+        // Refused as a whole: what goes with it is not applied either.
+        let refused = user.apply(
+            UpdateQuery::new("test")
+                .autoload(true)
+                .allow_permission(BackPermission::Http),
             &manifest,
         );
-        assert_eq!(updated.allow_permission, None);
-        assert!(!user.is_back_allowed(BackPermission::Http));
+        assert!(refused.unwrap_err().contains("'http'"));
+        assert!(!user.is_back_allowed(BackPermission::Http) && !user.autoload());
 
-        let updated = user.apply(
-            UpdateQuery::new("test").allow_permission(BackPermission::LappsIncoming),
+        // What is not asked for any more can still be taken back.
+        user.allow_back(BackPermission::Http);
+        let denied = user.apply(
+            UpdateQuery::new("test").deny_permission(BackPermission::Http),
             &manifest,
         );
+        assert!(denied.unwrap().is_applied() && !user.is_back_allowed(BackPermission::Http));
+
+        let updated = user
+            .apply(
+                UpdateQuery::new("test").allow_permission(BackPermission::LappsIncoming),
+                &manifest,
+            )
+            .unwrap();
         assert_eq!(updated.allow_permission, Some(BackPermission::LappsIncoming.into()));
         assert!(user.is_back_allowed(BackPermission::LappsIncoming));
     }

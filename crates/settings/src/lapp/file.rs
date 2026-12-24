@@ -19,6 +19,9 @@ pub enum LappSettingsError {
 
     #[error("Invalid settings: {0}")]
     Invalid(String),
+
+    #[error("The change is refused: {0}")]
+    Refused(String),
 }
 
 pub type LappSettingsResult<T> = Result<T, LappSettingsError>;
@@ -81,14 +84,15 @@ impl LappUserSettings {
         Ok(())
     }
 
-    /// Applies `query` and saves the settings if it has changed anything.
+    /// Applies `query` and saves the settings if it has changed anything. A change that cannot be
+    /// made is refused, and nothing is changed or saved.
     pub fn update(
         &mut self,
         query: UpdateQuery,
         manifest: &LappManifestSettings,
         path: impl AsRef<Path>,
     ) -> LappSettingsResult<UpdateQuery> {
-        let updated = self.apply(query, manifest);
+        let updated = self.apply(query, manifest).map_err(LappSettingsError::Refused)?;
         if updated.is_applied() {
             self.save(path)?;
         }
@@ -186,28 +190,34 @@ mod tests {
         let mut user = LappUserSettings::load(&config_path, &manifest).unwrap();
         assert!(user.enabled());
         assert!(!user.autoload());
-        assert_eq!(user.title(), "Notes");
+        assert_eq!(user.title(), "");
         assert_eq!(user.allowed.permissions.front, [FrontPermission::InvokeBack]);
         assert!(!config_path.exists(), "loading must not create the file");
 
         user.application.data_dir = Some("/home/user/Notes".into());
+        // What the manifest does not ask for is refused, and nothing is written.
+        let refused = user.update(
+            UpdateQuery::new("notes")
+                .autoload(true)
+                .allow_permission(BackPermission::Database),
+            &manifest,
+            &config_path,
+        );
+        assert!(matches!(refused, Err(LappSettingsError::Refused(_))), "{refused:?}");
+        assert!(!user.autoload() && !config_path.exists());
+
         let updated = user
-            .update(
-                UpdateQuery::new("notes")
-                    .autoload(true)
-                    .allow_permission(BackPermission::FileRead)
-                    .allow_permission(BackPermission::Database),
-                &manifest,
-                &config_path,
-            )
+            .update(UpdateQuery::new("notes").autoload(true), &manifest, &config_path)
             .unwrap();
         assert_eq!(updated, UpdateQuery::new("notes").autoload(true));
         assert!(config_path.exists());
+        // Nothing but what is decided is written: no methods of the manifest, no title of it.
+        let content = fs::read_to_string(&config_path).unwrap();
+        assert!(!content.contains("methods") && !content.contains("title"), "{content}");
         assert!(!config_dir.join(".notes.toml.tmp").exists());
 
         let loaded = LappUserSettings::load(&config_path, &manifest).unwrap();
         assert!(loaded.autoload());
-        assert_eq!(loaded.title(), "Notes");
         assert_eq!(loaded.allowed.permissions.front, [FrontPermission::InvokeBack]);
         assert_eq!(
             loaded.application.data_dir.as_deref(),
@@ -230,6 +240,76 @@ mod tests {
         assert_eq!(loaded.allowed.permissions.back, [BackPermission::FileRead]);
 
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Whatever is applied is saved as a file that is read back as the same decisions.
+    #[test]
+    fn applied_decisions_are_read_back() {
+        use crate::lapp::update::RequestDirection::{Incoming, Outgoing};
+        use crate::lapp::{HttpHostEntry, HttpMethod, HttpMethods, LappRequestRule, LappSide};
+
+        let dir = temp_dir("read-back");
+        let manifest = LappManifestSettings::parse(
+            r#"
+            [application]
+            title = "Caller"
+
+            [required.permissions]
+            front = ["lapps_outgoing"]
+            back = ["http"]
+
+            [required.network.http.back]
+            hosts = [{ network = "lan", ports = [80, 8080] }]
+
+            [[required.lapp_requests]]
+            lapp_name = "todo"
+            outgoing = [{ methods = ["get"], request = "/api/*" }]
+            "#,
+        )
+        .unwrap();
+        let config_path = dir.join("caller.toml");
+        let rule = |request: &str| LappRequestRule {
+            methods: HttpMethods::List(vec![HttpMethod::Get]),
+            request: request.into(),
+        };
+        let subnet: HttpHostEntry =
+            toml::from_str::<toml::Table>(r#"entry = { network = "192.168.1.0/24", ports = [80], methods = ["get"] }"#)
+                .unwrap()["entry"]
+                .clone()
+                .try_into()
+                .unwrap();
+
+        let mut user = LappUserSettings::load(&config_path, &manifest).unwrap();
+        for query in [
+            UpdateQuery::new("caller").title("Mine").tags(Some(vec![])),
+            UpdateQuery::new("caller").data_dir(Some("../shared".into())),
+            UpdateQuery::new("caller").allow_http_host(LappSide::Back, Some(subnet)),
+            UpdateQuery::new("caller").allow_lapp_request(Incoming, "todo", rule("/hook")),
+            UpdateQuery::new("caller").lapp_request_target("todo", Some("todo-2".into())),
+            UpdateQuery::new("caller").allow_lapp_request(Outgoing, "todo", rule("/api/*")),
+        ] {
+            let updated = user.update(query.clone(), &manifest, &config_path).unwrap();
+            assert_eq!(updated, query);
+
+            let read = LappUserSettings::load(&config_path, &manifest).unwrap();
+            assert_eq!(toml::to_string(&read).unwrap(), toml::to_string(&user).unwrap());
+        }
+
+        let content = fs::read_to_string(&config_path).unwrap();
+        assert!(
+            content.contains("target = \"todo-2\"") && content.contains("192.168.1.0/24"),
+            "{content}"
+        );
+        assert!(!content.contains("methods = \"all\""), "{content}");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The files written before had the default methods of the backend in them.
+    #[test]
+    fn older_file_with_the_default_methods_is_read() {
+        let user: LappUserSettings = toml::from_str("[allowed.network.http.back]\nmethods = \"all\"\n").unwrap();
+        assert!(user.allowed.network.http.back.is_empty());
+        assert!(!toml::to_string(&user).unwrap().contains("network"));
     }
 
     #[test]
@@ -285,7 +365,8 @@ mod tests {
         )
         .unwrap();
         let user = LappUserSettings::load(&path, &manifest).unwrap();
-        assert_eq!(user.state.last_run_version.as_deref(), Some("0.1.0"));
+        // The version of the older `[application]` is not carried over.
+        assert_eq!(user.state.last_run_version, None);
         user.save(&path).unwrap();
 
         let content = fs::read_to_string(&path).unwrap();
@@ -294,7 +375,7 @@ mod tests {
         for key in ["id", "publisher", "version"] {
             assert!(!application.contains_key(key), "{content}");
         }
-        assert_eq!(table["state"]["last_run_version"].as_str(), Some("0.1.0"));
+        assert!(!table.contains_key("state"), "{content}");
 
         let read = LappUserSettings::load(&path, &manifest).unwrap();
         assert_eq!(read.state, user.state);

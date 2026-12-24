@@ -1,15 +1,103 @@
+use std::path::PathBuf;
+
 use serde::{Deserialize, Serialize};
 use serde_with::skip_serializing_none;
 
 use crate::lapp::access::Permission;
-use crate::lapp::{HttpHostEntry, LappSide};
+use crate::lapp::{HttpHostEntry, LappRequestRule, LappSide};
+
+#[cfg(test)]
+mod tests;
 
 /// A host entry of a side that the user allows or denies; no entry is `"all"`.
+#[skip_serializing_none]
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct HttpHostUpdate {
     pub side: LappSide,
     #[serde(default)]
     pub entry: Option<HttpHostEntry>,
+    /// Allowing: the allowed entry that `entry` takes the place of — the same choice with other
+    /// ports or another network. If `entry` is refused, that one stays.
+    #[serde(default)]
+    pub replaces: Option<HttpHostEntry>,
+}
+
+/// A decision that has a value without the user: that one, or the one the user sets.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Choice<T> {
+    Default,
+    Set(T),
+}
+
+impl<T> Choice<T> {
+    pub fn into_option(self) -> Option<T> {
+        match self {
+            Self::Default => None,
+            Self::Set(value) => Some(value),
+        }
+    }
+}
+
+impl<T> From<Option<T>> for Choice<T> {
+    fn from(value: Option<T>) -> Self {
+        value.map_or(Self::Default, Self::Set)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RequestDirection {
+    /// The requests the lapp `lapp_name` of this device sends to this one.
+    Incoming,
+    /// The requests this lapp sends to the lapp `lapp_name` of its manifest.
+    Outgoing,
+}
+
+/// A rule of the requests between this lapp and the lapp `lapp_name` that the user allows or
+/// denies. An outgoing rule is allowed as the manifest asks for it; denying one denies every
+/// allowed rule that lets its requests through.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct LappRequestUpdate {
+    pub direction: RequestDirection,
+    pub lapp_name: String,
+    pub rule: LappRequestRule,
+}
+
+/// The lapp of this device that the lapp `lapp_name` of the manifest is; none is the lapp of the
+/// same name.
+#[skip_serializing_none]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct LappTargetUpdate {
+    pub lapp_name: String,
+    #[serde(default)]
+    pub target: Option<String>,
+}
+
+/// What a change of the data directory of a lapp is about, for the user to confirm; nothing is
+/// changed by asking.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct DataDirInfo {
+    pub name: String,
+    /// The directory as the user gives it: absolute, or relative to the default one; none is the
+    /// default one.
+    pub data_dir: Option<PathBuf>,
+    /// Where it leads.
+    pub path: PathBuf,
+    /// The data directory in effect, where the data stays.
+    pub current: PathBuf,
+    /// Whether the directory is there; if not, the change creates it.
+    pub exists: bool,
+    /// Whether there is anything in it: the lapp takes it as its data.
+    pub has_data: bool,
+    /// Whether it is outside of the default data directory of the lapp: such a directory is never
+    /// removed with the lapp.
+    pub is_external: bool,
+    /// The directories of the platform and the data directories of other lapps that it is, is in or
+    /// has in it.
+    pub shared_with: Vec<PathBuf>,
+    /// The version the lapp last ran with: it is of the data of the directory in effect.
+    pub last_run_version: Option<String>,
 }
 
 /// A change of the user decisions about a lapp; as a response, the part of it that was applied.
@@ -17,26 +105,65 @@ pub struct HttpHostUpdate {
 #[derive(Debug, Default, Clone, Deserialize, Serialize, PartialEq, Eq)]
 pub struct UpdateQuery {
     pub lapp_name: String,
+
     #[serde(default)]
     pub enabled: Option<bool>,
+
     #[serde(default)]
     pub autoload: Option<bool>,
+
+    /// The title instead of the one of the manifest; an empty one is that of the manifest.
+    #[serde(default)]
+    pub title: Option<String>,
+
+    /// The description instead of the one of the manifest; an empty one is that of the manifest.
+    #[serde(default)]
+    pub description: Option<String>,
+
+    /// The tags instead of those of the manifest — an empty list is no tags — or those of it.
+    #[serde(default)]
+    pub tags: Option<Choice<Vec<String>>>,
+
+    /// The data directory, absolute or relative to the default one, or the default one. The data
+    /// is not moved.
+    #[serde(default)]
+    pub data_dir: Option<Choice<PathBuf>>,
+
+    /// With a change of the data directory: forgets the version the lapp last ran with, which is
+    /// of the data of the directory before.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reset_last_run_version: bool,
+
     /// Whether the window of the lapp clears what is kept at its origin when it starts next.
     #[serde(default)]
     pub clean_web_data: Option<bool>,
+
     /// The deadline of a call of the backend; zero is none.
     #[serde(default)]
     pub call_timeout_ms: Option<u64>,
+
     #[serde(default)]
     pub allow_permission: Option<Permission>,
+
     #[serde(default)]
     pub deny_permission: Option<Permission>,
+
     /// Allows a host entry, or replaces the one of the same host or network: with other methods
     /// or ports.
     #[serde(default)]
     pub allow_http_host: Option<HttpHostUpdate>,
+
     #[serde(default)]
     pub deny_http_host: Option<HttpHostUpdate>,
+
+    #[serde(default)]
+    pub allow_lapp_request: Option<LappRequestUpdate>,
+
+    #[serde(default)]
+    pub deny_lapp_request: Option<LappRequestUpdate>,
+
+    #[serde(default)]
+    pub lapp_request_target: Option<LappTargetUpdate>,
 }
 
 impl UpdateQuery {
@@ -52,22 +179,38 @@ impl UpdateQuery {
             lapp_name: _,
             enabled,
             autoload,
+            title,
+            description,
+            tags,
+            data_dir,
+            reset_last_run_version,
             clean_web_data,
             call_timeout_ms,
             allow_permission,
             deny_permission,
             allow_http_host,
             deny_http_host,
+            allow_lapp_request,
+            deny_lapp_request,
+            lapp_request_target,
         } = self;
 
         enabled.is_some()
             || autoload.is_some()
+            || title.is_some()
+            || description.is_some()
+            || tags.is_some()
+            || data_dir.is_some()
+            || *reset_last_run_version
             || clean_web_data.is_some()
             || call_timeout_ms.is_some()
             || allow_permission.is_some()
             || deny_permission.is_some()
             || allow_http_host.is_some()
             || deny_http_host.is_some()
+            || allow_lapp_request.is_some()
+            || deny_lapp_request.is_some()
+            || lapp_request_target.is_some()
     }
 
     /// Whether the query changes the hosts of `side`.
@@ -82,6 +225,17 @@ impl UpdateQuery {
         self.allow_http_host = Some(HttpHostUpdate {
             side,
             entry: entry.into(),
+            replaces: None,
+        });
+        self
+    }
+
+    /// Allows `entry` in the place of the allowed entry `replaces`.
+    pub fn replace_http_host(mut self, side: LappSide, replaces: HttpHostEntry, entry: HttpHostEntry) -> Self {
+        self.allow_http_host = Some(HttpHostUpdate {
+            side,
+            entry: Some(entry),
+            replaces: Some(replaces),
         });
         self
     }
@@ -90,6 +244,7 @@ impl UpdateQuery {
         self.deny_http_host = Some(HttpHostUpdate {
             side,
             entry: entry.into(),
+            replaces: None,
         });
         self
     }
@@ -101,6 +256,33 @@ impl UpdateQuery {
 
     pub fn autoload(mut self, autoload: impl Into<Option<bool>>) -> Self {
         self.autoload = autoload.into();
+        self
+    }
+
+    pub fn title(mut self, title: impl Into<String>) -> Self {
+        self.title = Some(title.into());
+        self
+    }
+
+    pub fn description(mut self, description: impl Into<String>) -> Self {
+        self.description = Some(description.into());
+        self
+    }
+
+    /// The tags of the user, or those of the manifest with `None`.
+    pub fn tags(mut self, tags: Option<Vec<String>>) -> Self {
+        self.tags = Some(tags.into());
+        self
+    }
+
+    /// The data directory of the user, or the default one with `None`.
+    pub fn data_dir(mut self, data_dir: Option<PathBuf>) -> Self {
+        self.data_dir = Some(data_dir.into());
+        self
+    }
+
+    pub fn reset_last_run_version(mut self, reset: bool) -> Self {
+        self.reset_last_run_version = reset;
         self
     }
 
@@ -131,216 +313,42 @@ impl UpdateQuery {
             self.deny_permission(permission)
         }
     }
-}
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::lapp::access::{BackPermission, FrontPermission};
-
-    #[test]
-    fn serialize_query() {
-        let json = serde_json::to_string(&UpdateQuery::new("test")).unwrap();
-        assert_eq!(json, r#"{"lapp_name":"test"}"#);
-
-        let json = serde_json::to_string(&UpdateQuery::new("test").enabled(true)).unwrap();
-        assert_eq!(json, r#"{"lapp_name":"test","enabled":true}"#);
-
-        let query = UpdateQuery::new("test")
-            .enabled(true)
-            .autoload(true)
-            .allow_permission(FrontPermission::InvokeBack)
-            .deny_permission(BackPermission::Tcp);
-        let json = serde_json::to_string(&query).unwrap();
-        assert_eq!(
-            json,
-            r#"{"lapp_name":"test","enabled":true,"autoload":true,"allow_permission":{"front":"invoke_back"},"deny_permission":{"back":"tcp"}}"#
-        );
+    pub fn allow_lapp_request(
+        mut self,
+        direction: RequestDirection,
+        lapp_name: impl Into<String>,
+        rule: LappRequestRule,
+    ) -> Self {
+        self.allow_lapp_request = Some(LappRequestUpdate {
+            direction,
+            lapp_name: lapp_name.into(),
+            rule,
+        });
+        self
     }
 
-    #[test]
-    fn deserialize_query() {
-        let query: UpdateQuery = serde_json::from_str(r#"{"lapp_name":"test"}"#).unwrap();
-        assert_eq!(query, UpdateQuery::new("test"));
-        assert!(!query.is_applied());
-
-        let query: UpdateQuery =
-            serde_json::from_str(r#"{"lapp_name":"test","autoload":false,"allow_permission":{"back":"http"}}"#)
-                .unwrap();
-        assert_eq!(
-            query,
-            UpdateQuery::new("test")
-                .autoload(false)
-                .allow_permission(BackPermission::Http)
-        );
-        assert!(query.is_applied());
-    }
-}
-
-#[cfg(test)]
-mod host_tests {
-    use super::*;
-    use crate::lapp::access::{BackPermission, FrontPermission};
-    use crate::lapp::{
-        BackHttpSettings, FrontHttpSettings, HostTarget, HttpHosts, HttpMethod, HttpMethods, LappManifestSettings,
-        LappUserSettings,
-    };
-
-    fn manifest(back: HttpHosts, user_hosts: bool, front: HttpHosts) -> LappManifestSettings {
-        let mut manifest = LappManifestSettings::default();
-        manifest.required.permissions.front = vec![FrontPermission::Http];
-        manifest.required.permissions.back = vec![BackPermission::Http];
-        manifest.required.network.http.back = BackHttpSettings {
-            hosts: back,
-            user_hosts,
-            ..BackHttpSettings::new()
-        };
-        manifest.required.network.http.front = FrontHttpSettings {
-            hosts: front,
-            ..FrontHttpSettings::new()
-        };
-        manifest
+    pub fn deny_lapp_request(
+        mut self,
+        direction: RequestDirection,
+        lapp_name: impl Into<String>,
+        rule: LappRequestRule,
+    ) -> Self {
+        self.deny_lapp_request = Some(LappRequestUpdate {
+            direction,
+            lapp_name: lapp_name.into(),
+            rule,
+        });
+        self
     }
 
-    fn list(hosts: &[&str]) -> HttpHosts {
-        HttpHosts::List(hosts.iter().map(|&host| host.into()).collect())
-    }
-
-    fn net(network: &str) -> HttpHostEntry {
-        HttpHostEntry {
-            target: HostTarget::Network {
-                network: network.parse().unwrap(),
-                ports: None,
-            },
-            methods: None,
-        }
-    }
-
-    fn apply(user: &mut LappUserSettings, manifest: &LappManifestSettings, query: UpdateQuery) -> UpdateQuery {
-        user.apply(query, manifest)
-    }
-
-    #[test]
-    fn hosts_of_the_manifest_are_allowed_and_denied() {
-        let manifest = manifest(list(&["api.org"]), false, list(&["cdn.org"]));
-        let mut user = LappUserSettings::new(&manifest);
-
-        let query = UpdateQuery::new("t").allow_http_host(LappSide::Back, Some("API.org".into()));
-        assert_eq!(apply(&mut user, &manifest, query.clone()), query);
-        assert_eq!(user.allowed.network.http.back.hosts, list(&["API.org"]));
-        // The same once more changes nothing.
-        assert!(!apply(&mut user, &manifest, query).is_applied());
-
-        // Not in the manifest, and no `user_hosts`.
-        let other = UpdateQuery::new("t").allow_http_host(LappSide::Back, Some("other.org".into()));
-        assert!(!apply(&mut user, &manifest, other).is_applied());
-        // "all" is not asked for.
-        let all = UpdateQuery::new("t").allow_http_host(LappSide::Back, None);
-        assert!(!apply(&mut user, &manifest, all).is_applied());
-
-        let deny = UpdateQuery::new("t").deny_http_host(LappSide::Back, Some("api.org".into()));
-        assert!(apply(&mut user, &manifest, deny.clone()).is_applied());
-        assert!(user.allowed.network.http.back.hosts.is_empty());
-        assert!(!apply(&mut user, &manifest, deny).is_applied());
-    }
-
-    #[test]
-    fn methods_are_narrowed_by_replacing_the_entry() {
-        let manifest = manifest(list(&["api.org"]), false, HttpHosts::new());
-        let mut user = LappUserSettings::new(&manifest);
-        let narrowed = HttpHostEntry {
-            methods: Some(HttpMethods::List(vec![HttpMethod::Get])),
-            ..HttpHostEntry::from("api.org")
-        };
-
-        for entry in [HttpHostEntry::from("api.org"), narrowed.clone()] {
-            let query = UpdateQuery::new("t").allow_http_host(LappSide::Back, Some(entry));
-            assert!(apply(&mut user, &manifest, query).is_applied());
-        }
-        assert_eq!(user.allowed.network.http.back.hosts, HttpHosts::List(vec![narrowed]));
-    }
-
-    #[test]
-    fn user_hosts_and_networks() {
-        let manifest = manifest(HttpHosts::List(vec![net("lan")]), false, HttpHosts::new());
-        let mut user = LappUserSettings::new(&manifest);
-
-        let inside = UpdateQuery::new("t").allow_http_host(LappSide::Back, Some(net("192.168.1.0/24")));
-        assert!(apply(&mut user, &manifest, inside).is_applied());
-        let outside = UpdateQuery::new("t").allow_http_host(LappSide::Back, Some(net("127.0.0.0/8")));
-        assert!(!apply(&mut user, &manifest, outside.clone()).is_applied());
-
-        let open = self::manifest(HttpHosts::List(vec![net("lan")]), true, HttpHosts::new());
-        assert!(apply(&mut user, &open, outside).is_applied());
-    }
-
-    #[test]
-    fn all_of_the_manifest() {
-        let manifest = manifest(HttpHosts::All, false, HttpHosts::new());
-        let mut user = LappUserSettings::new(&manifest);
-
-        let any = UpdateQuery::new("t").allow_http_host(LappSide::Back, Some("any.org".into()));
-        assert!(apply(&mut user, &manifest, any).is_applied());
-        let all = UpdateQuery::new("t").allow_http_host(LappSide::Back, None);
-        assert!(apply(&mut user, &manifest, all).is_applied());
-        assert_eq!(user.allowed.network.http.back.hosts, HttpHosts::All);
-
-        let deny_all = UpdateQuery::new("t").deny_http_host(LappSide::Back, None);
-        assert!(apply(&mut user, &manifest, deny_all).is_applied());
-        assert!(user.allowed.network.http.back.hosts.is_empty());
-    }
-
-    #[test]
-    fn front_entries_are_hosts_without_methods() {
-        let manifest = manifest(HttpHosts::new(), false, HttpHosts::All);
-        let mut user = LappUserSettings::new(&manifest);
-        let with_methods = HttpHostEntry {
-            methods: Some(HttpMethods::All),
-            ..HttpHostEntry::from("cdn.org")
-        };
-
-        for entry in [with_methods, net("lan")] {
-            let query = UpdateQuery::new("t").allow_http_host(LappSide::Front, Some(entry));
-            assert!(!apply(&mut user, &manifest, query).is_applied());
-        }
-        let host = UpdateQuery::new("t").allow_http_host(LappSide::Front, Some("cdn.org".into()));
-        assert!(apply(&mut user, &manifest, host.clone()).is_applied());
-        assert!(host.changes_hosts_of(LappSide::Front) && !host.changes_hosts_of(LappSide::Back));
-    }
-
-    #[test]
-    fn all_with_user_hosts_is_any_host() {
-        let manifest = manifest(list(&["api.org"]), true, HttpHosts::new());
-        let mut user = LappUserSettings::new(&manifest);
-
-        let all = UpdateQuery::new("t").allow_http_host(LappSide::Back, None);
-        assert!(apply(&mut user, &manifest, all).is_applied());
-        assert_eq!(user.allowed.network.http.back.hosts, HttpHosts::All);
-
-        // Any host has every entry, and one of them is not denied of it.
-        let one = UpdateQuery::new("t").allow_http_host(LappSide::Back, Some("other.org".into()));
-        assert!(!apply(&mut user, &manifest, one).is_applied());
-        let deny = UpdateQuery::new("t").deny_http_host(LappSide::Back, Some("api.org".into()));
-        assert!(!apply(&mut user, &manifest, deny).is_applied());
-        assert_eq!(user.allowed.network.http.back.hosts, HttpHosts::All);
-    }
-
-    #[test]
-    fn unchanged_all_of_the_manifest_entries_stays_all() {
-        let manifest = manifest(list(&["api.org", "cdn.org"]), false, HttpHosts::new());
-        let mut user = LappUserSettings::new(&manifest);
-        user.allowed.network.http.back.hosts = HttpHosts::All;
-
-        for query in [
-            UpdateQuery::new("t").allow_http_host(LappSide::Back, Some("api.org".into())),
-            UpdateQuery::new("t").deny_http_host(LappSide::Back, Some("other.org".into())),
-        ] {
-            assert!(!apply(&mut user, &manifest, query).is_applied());
-            assert_eq!(user.allowed.network.http.back.hosts, HttpHosts::All);
-        }
-
-        let deny = UpdateQuery::new("t").deny_http_host(LappSide::Back, Some("api.org".into()));
-        assert!(apply(&mut user, &manifest, deny).is_applied());
-        assert_eq!(user.allowed.network.http.back.hosts, list(&["cdn.org"]));
+    /// Binds the lapp `lapp_name` of the manifest to the lapp `target` of this device, or to the
+    /// one of the same name with `None`.
+    pub fn lapp_request_target(mut self, lapp_name: impl Into<String>, target: Option<String>) -> Self {
+        self.lapp_request_target = Some(LappTargetUpdate {
+            lapp_name: lapp_name.into(),
+            target,
+        });
+        self
     }
 }

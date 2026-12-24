@@ -20,8 +20,15 @@ build step: its tasks are those of the Todo lapp (`examples/todo`), which it rea
 ## Running
 
 `cargo make todomvc` deploys it; the Todo lapp has to be built too (`cargo make todo`). Both lapps
-have to agree to the requests, and the launcher does not grant lapp requests yet, so the decisions
-go into the user files:
+have to agree to the requests. The user decides on the pages of the lapps in the launcher:
+
+- **TodoMVC**, the caller — «Permissions»: requests to other lapps; «Requests between lapps»: the
+  rule `GET, POST /api/*` to `todo` and, if Todo is installed under another name, the lapp of this
+  device that `todo` is;
+- **Todo**, the called one — «Permissions»: its database and requests of other lapps; «Requests
+  between lapps»: the rule that TodoMVC asks for is offered there, to be allowed.
+
+What the launcher writes is the user files, which can be written by hand as well:
 
 `lapps/config/todomvc.toml` — the caller, within what its manifest asks for:
 

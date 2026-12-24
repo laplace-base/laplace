@@ -211,6 +211,10 @@ button.tile-open:focus-visible {
   padding-bottom: var(--wa-space-s);
 }
 
+.lapp-settings-section {
+  display: flex;
+}
+
 /* A section with nothing to decide takes no room */
 .lapp-settings-section:empty {
   display: none;
@@ -248,4 +252,43 @@ button.tile-open:focus-visible {
 .notice-time {
   color: var(--wa-color-text-quiet);
   font-size: var(--wa-font-size-s);
+}
+
+/* The page of a lapp: the groups of its settings under their headings */
+.lapp-settings-heading {
+  margin: 0;
+  padding-bottom: var(--wa-space-2xs);
+  border-bottom: var(--wa-border-width-s) solid var(--wa-color-surface-border);
+}
+
+/* A group whose every section is empty takes no room either */
+.lapp-settings-group:not(:has(.lapp-settings-section:not(:empty))) {
+  display: none;
+}
+
+.lapp-settings-note {
+  display: block;
+  color: var(--wa-color-text-quiet);
+}
+
+.lapp-text-field form,
+.lapp-text-field .input,
+.lapp-text-field .textarea {
+  flex: 1 1 16rem;
+  min-inline-size: 0;
+}
+
+/* The narrowing of a host entry, under its switch */
+.lapp-host-narrowing {
+  padding-inline-start: var(--wa-space-l);
+  font-size: var(--wa-font-size-s);
+}
+
+.lapp-request-group {
+  padding-inline-start: var(--wa-space-s);
+  border-inline-start: var(--wa-border-width-m) solid var(--wa-color-surface-border);
+}
+
+.lapp-data-dir {
+  overflow-wrap: anywhere;
 }

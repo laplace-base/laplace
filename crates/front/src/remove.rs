@@ -12,7 +12,7 @@ use wasm_dom as dom;
 use wingy_hypertext::appearance::Appearance::*;
 use wingy_hypertext::attributes::CommonAttributeSetters;
 use wingy_hypertext::attrs;
-use wingy_hypertext::class::{CLUSTER, GAP_S, GAP_XS, STACK};
+use wingy_hypertext::class::{GAP_S, STACK};
 use wingy_hypertext::component::button::Button;
 use wingy_hypertext::component::callout::Callout;
 use wingy_hypertext::component::checkbox::Checkbox;
@@ -24,7 +24,7 @@ use crate::lapps::{is_stopping, stopping_prompt, terminate_if_asked};
 use crate::nav::{self, Page};
 use crate::notifications::Kind;
 use crate::reply::Reply;
-use crate::{api, lapps};
+use crate::{CLUSTER_GAP_XS, STACK_GAP_S, STACK_GAP_XS, api, lapps};
 
 const DIALOG_ID: &str = "remove-lapp";
 const BODY_ID: &str = "remove-lapp-body";
@@ -140,15 +140,15 @@ fn confirmation(info: &RemovalInfo) -> impl Renderable + '_ {
         .map(|dir| dir.display().to_string());
 
     rsx! {
-        <form class=(STACK, " ", GAP_S) hx-post=(path) hx-target=BODY_SELECTOR hx-swap="innerHTML">
-            <div class=(STACK, " ", GAP_XS)>
+        <form class=STACK_GAP_S hx-post=(path) hx-target=BODY_SELECTOR hx-swap="innerHTML">
+            <div class=STACK_GAP_XS>
                 <strong>(t!("remove.question", title = info.title, name = info.name))</strong>
                 @if let Some(id) = &info.id {
                     <span class="lapp-identity">(id)</span>
                 }
             </div>
             @if info.has_default_data {
-                <div class=(STACK, " ", GAP_XS)>
+                <div class=STACK_GAP_XS>
                     <span>(t!("remove.data", path = info.default_data_dir.display()))</span>
                     <Checkbox name="remove_data" value="true">(t!("remove.with_data"))</Checkbox>
                     <span class="lapp-identity">(t!("remove.data_kept_note"))</span>
@@ -158,11 +158,11 @@ fn confirmation(info: &RemovalInfo) -> impl Renderable + '_ {
                 <Callout variant=Neutral>(t!("remove.external_data", path = external))</Callout>
             }
             // What the window of the lapp kept in the web storage: cleaned unless the user says no.
-            <div class=(STACK, " ", GAP_XS)>
+            <div class=STACK_GAP_XS>
                 <Checkbox name="clean_web_data" value="true" checked=true>(t!("remove.clean_web_data"))</Checkbox>
                 <span class="lapp-identity">(t!("remove.clean_web_data_note"))</span>
             </div>
-            <div class=(CLUSTER, " ", GAP_XS)>
+            <div class=CLUSTER_GAP_XS>
                 <Button variant=Danger>(t!("remove.confirm"))</Button>
                 <Button appearance=Plain attrs=(attrs!("type" = &"button", "data-dialog" = &"close"))>
                     (t!("remove.cancel"))

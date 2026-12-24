@@ -32,6 +32,16 @@ pub enum LappError {
     #[error("Failed to save the user settings '{}': {error}", path.display())]
     SaveUserSettings { path: PathBuf, error: LappSettingsError },
 
+    #[error("The change of lapp '{name}' is refused: {reason}")]
+    Refused { name: LappName, reason: String },
+
+    #[error("The data directory '{}' of lapp '{name}' is not accepted: {reason}", path.display())]
+    DataDir {
+        name: LappName,
+        path: PathBuf,
+        reason: String,
+    },
+
     #[error("Failed to start lapp '{name}': {error:#}")]
     Start { name: LappName, error: anyhow::Error },
 

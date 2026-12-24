@@ -678,6 +678,7 @@ impl BackEnv {
             .lapp
             .instance_context(&self.wasm.data_root, self.interrupt.clone())
             .map_err(start_error)?;
+        let data_dir = context.data_dir.clone();
         let mut state = LappState::new(&self.wasm.engine, name, compiled, context, self.wasm.memory_limit_bytes)
             .await
             .map_err(start_error)?;
@@ -695,7 +696,7 @@ impl BackEnv {
                 .map_err(|err| self.handle_error(err))?
                 .map_err(|message| LappError::Init { name, message })?;
         }
-        self.lapp.remember_version();
+        self.lapp.remember_version(&self.wasm.data_root, &data_dir);
         Ok(state)
     }
 

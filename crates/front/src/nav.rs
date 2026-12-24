@@ -14,12 +14,12 @@ use rust_i18n::t;
 use wingy_hypertext::appearance::Appearance::*;
 use wingy_hypertext::attributes::CommonAttributeSetters;
 use wingy_hypertext::attrs;
-use wingy_hypertext::class::{GAP_XS, HEADING_M, ICON, STACK, START};
+use wingy_hypertext::class::{HEADING_M, ICON, START};
 use wingy_hypertext::component::button::Button;
 use wingy_hypertext::htmx::HtmxSetters;
 use wingy_hypertext::layout::divider::Divider;
 
-use crate::add;
+use crate::{STACK_GAP_XS, add};
 
 /// The element a page is rendered into.
 pub const PAGE_ID: &str = "page";
@@ -112,7 +112,7 @@ pub fn nav<'a>(current: &'a Page<'a>, oob: bool) -> impl Renderable + 'a {
     let add_dialog = format!("open {}", add::DIALOG_ID);
 
     rsx! {
-        <nav id=NAV_ID class=(STACK, " ", GAP_XS) hx-swap-oob=[oob.then_some("true")]>
+        <nav id=NAV_ID class=STACK_GAP_XS hx-swap-oob=[oob.then_some("true")]>
             (item(&Page::Dashboard, current, fontawesome::solid::TableCellsLarge, t!("nav.dashboard")))
             (item(&Page::Lapps, current, fontawesome::solid::List, t!("nav.lapps")))
             (item(&Page::Notifications, current, fontawesome::solid::Bell, t!("nav.notifications")))

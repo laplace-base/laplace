@@ -20,7 +20,7 @@ use rust_i18n::t;
 use wingy_hypertext::appearance::Appearance::*;
 use wingy_hypertext::attributes::CommonAttributeSetters;
 use wingy_hypertext::attrs;
-use wingy_hypertext::class::{CLUSTER, GAP_S, GAP_XS, HEADING_M, ICON, SIZE_SMALL, SPLIT, STACK, START};
+use wingy_hypertext::class::{GAP_S, HEADING_M, ICON, SIZE_SMALL, SPLIT, STACK, START};
 use wingy_hypertext::component::badge::Badge;
 use wingy_hypertext::component::button::Button;
 use wingy_hypertext::component::callout::Callout;
@@ -35,7 +35,7 @@ use crate::nav::{self, Page};
 use crate::notifications::{self, Kind};
 use crate::reply::Reply;
 use crate::settings::control;
-use crate::{add, api, dashboard, lapp, remove, settings};
+use crate::{CLUSTER_GAP_S, CLUSTER_GAP_XS, STACK_GAP_XS, add, api, dashboard, lapp, remove, settings};
 
 /// The list of the lapps on its page.
 const LIST_ID: &str = "lapps-list";
@@ -134,8 +134,8 @@ async fn stop(name: &str, terminate: bool, reply: &mut Reply) {
     }
 }
 
-/// Changes a setting of the lapp `name`. On the page of the lapp only the part of the settings
-/// the change is in is rendered anew: from the answer, or — on a failure — as it is.
+/// Changes a setting of the lapp `name`. On the page of the lapp only the parts of the settings
+/// the change is seen in are rendered anew: from the answer, or — on a failure — as they are.
 async fn update(name: &str, params: &HashMap<String, String>, current: &Page<'_>, reply: &mut Reply) {
     let updated = match settings::query(name, params) {
         Ok(query) => api::update_lapp(&query).await.map_err(|err| err.to_string()),
@@ -157,10 +157,22 @@ async fn update(name: &str, params: &HashMap<String, String>, current: &Page<'_>
         },
     };
 
-    if let (Some(lapp), Some(section)) = (&lapp, settings::Section::of(params))
+    if let Some(lapp) = &lapp
         && *current == Page::lapp(name)
     {
-        reply.push(settings::section(lapp, section, true));
+        let sections = settings::Section::of(params);
+        // What is said about the other lapps needs them.
+        let lapps = if sections.iter().any(|section| section.needs_lapps()) {
+            fetch(None).await
+        } else {
+            Vec::new()
+        };
+        for section in sections {
+            reply.push(settings::section(lapp, &lapps, section, true));
+        }
+        if settings::Section::changes_about(params) {
+            reply.push(lapp::about(lapp, true));
+        }
     }
 }
 
@@ -208,9 +220,9 @@ pub fn stopping_prompt<'a>(
     rsx! {
         <Callout variant=Warning id=(stopping_id(name))>
             <div class=(SPLIT, " ", GAP_S)>
-                <div class=(STACK, " ", GAP_XS)>
+                <div class=STACK_GAP_XS>
                     <span>(question)</span>
-                    <div class=(CLUSTER, " ", GAP_XS)>
+                    <div class=CLUSTER_GAP_XS>
                         <Button
                             class=SIZE_SMALL
                             appearance=Outlined
@@ -475,7 +487,7 @@ pub async fn page(reply: &mut Reply) {
     reply.push(rsx! {
         <div class=SPLIT>
             <h2 class=HEADING_M>(t!("lapps.title"))</h2>
-            <div class=(CLUSTER, " ", GAP_XS)>
+            <div class=CLUSTER_GAP_XS>
                 <Button class=SIZE_SMALL appearance=Plain hx_post=(crate::REFRESH_PATH) hx_swap="none">
                     <span class=(START, " ", ICON)>(fontawesome::solid::ArrowsRotate)</span>
                     (t!("lapps.refresh"))
@@ -521,7 +533,7 @@ fn row(lapp: &LappInfo) -> impl Renderable + '_ {
 
     rsx! {
         <div class=(SPLIT, " ", GAP_S, " lapp-row") data-context-menu=(menu_id.clone())>
-            <div class=(CLUSTER, " ", GAP_S)>
+            <div class=CLUSTER_GAP_S>
                 (icon(lapp))
                 <a
                     class=HEADING_M
@@ -538,7 +550,7 @@ fn row(lapp: &LappInfo) -> impl Renderable + '_ {
                 }
                 (status(lapp))
             </div>
-            <div class=(CLUSTER, " ", GAP_XS)>
+            <div class=CLUSTER_GAP_XS>
                 <Switch
                     name="value"
                     value="true"
@@ -581,7 +593,7 @@ fn row(lapp: &LappInfo) -> impl Renderable + '_ {
 fn leftovers(names: &[String]) -> impl Renderable + '_ {
     rsx! {
         @if !names.is_empty() {
-            <div class=(STACK, " ", GAP_XS, " lapp-row")>
+            <div class=(STACK_GAP_XS, " lapp-row")>
                 <strong>(t!("lapps.leftovers"))</strong>
                 <span class="lapp-identity">(t!("lapps.leftovers_note"))</span>
                 @for name in names {

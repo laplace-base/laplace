@@ -11,6 +11,7 @@ use tauri::{AppHandle, Manager as _, WebviewUrl, WebviewWindow, WebviewWindowBui
 #[cfg(target_os = "android")]
 use crate::android;
 use crate::assets::{is_navigation_allowed, lapp_url};
+use crate::lapps::data_dir::DataDirInfo;
 use crate::lapps::install::{InstallAction, LarInspection, RemovalInfo};
 use crate::lapps::{LappError, LappResult, webdata};
 use crate::{PendingLar, State};
@@ -83,7 +84,33 @@ pub async fn update_lapp(
             .unwrap_or_else(|err| log::warn!("Failed to reload the window of lapp '{}': {err}", updated.lapp_name));
     }
 
+    // The title is of the window too.
+    if updated.title.is_some()
+        && let Some(window) = app.get_webview_window(&updated.lapp_name)
+    {
+        window
+            .set_title(&lapp.lapp().title())
+            .unwrap_or_else(|err| log::warn!("Failed to rename the window of lapp '{}': {err}", updated.lapp_name));
+    }
+
     Ok(lapp_info)
+}
+
+/// What making `data_dir` the data directory of the lapp `name` is about — the default one, if
+/// none — for the launcher to ask the user: where it leads and what is there. Nothing is changed.
+#[tauri::command]
+pub fn data_dir_info(
+    webview_window: WebviewWindow,
+    state: tauri::State<State>,
+    name: &str,
+    data_dir: Option<std::path::PathBuf>,
+) -> Result<DataDirInfo, String> {
+    require_launcher(webview_window.label(), "data_dir_info").map_err(reject)?;
+
+    state
+        .lapps
+        .data_dir_info(name, data_dir, state.assets.root())
+        .map_err(reject)
 }
 
 /// The header of `inspect_lar` with the percent-encoded name of the archive file.

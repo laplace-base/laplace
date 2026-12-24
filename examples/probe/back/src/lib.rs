@@ -5,7 +5,8 @@
 //! - computes for `<n>` steps on /compute?n=<n> and tells the result
 //! - counts its calls on /count: the number is of the instance, in its memory
 //! - runs out of memory on /alloc
-//! - tells the versions `init` was given, of the last run and of the manifest, on /versions
+//! - tells the versions `init` was given, of the last run and of the manifest, on /versions; its `init` fails with the
+//!   last run version `fail` and takes `<ms>` milliseconds with `sleep-<ms>`
 //! - prints on /print
 //! - panics on /panic
 //! - writes `/<file>` of its data directory on /write/<file>, reads it on /read/<file>
@@ -38,6 +39,14 @@ impl Lapp for Probe {
     fn init(last_run_version: Option<String>, manifest_version: Option<String>) -> Result<(), String> {
         if last_run_version.as_deref() == Some("fail") {
             return Err("init is told to fail".into());
+        }
+        // A start that takes a while: `sleep-<ms>`.
+        if let Some(ms) = last_run_version
+            .as_deref()
+            .and_then(|version| version.strip_prefix("sleep-")?.parse().ok())
+        {
+            eprintln!("init sleeps for {ms} ms");
+            thread::sleep(Duration::from_millis(ms));
         }
         *VERSIONS.lock().unwrap() = [last_run_version, manifest_version];
         Ok(())

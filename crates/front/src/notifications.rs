@@ -15,7 +15,7 @@ use iconic::fontawesome;
 use rust_i18n::t;
 use wingy_hypertext::appearance::Appearance::*;
 use wingy_hypertext::attributes::CommonAttributeSetters;
-use wingy_hypertext::class::{CLUSTER, GAP_S, GAP_XS, HEADING_M, HEADING_S, ICON, SIZE_SMALL, SPLIT, STACK, START};
+use wingy_hypertext::class::{GAP_S, HEADING_M, HEADING_S, ICON, SIZE_SMALL, SPLIT, START};
 use wingy_hypertext::component::badge::Badge;
 use wingy_hypertext::component::button::Button;
 use wingy_hypertext::component::callout::Callout;
@@ -26,6 +26,7 @@ pub use self::log::Kind;
 use self::log::{Entry, Log, Storage};
 use crate::nav::{self, Page};
 use crate::reply::Reply;
+use crate::{CLUSTER_GAP_XS, STACK_GAP_XS};
 
 pub mod log;
 
@@ -201,11 +202,11 @@ pub fn page() -> impl Renderable {
             <p>(t!("notifications.none"))</p>
         }
         @for (title, entries) in &days {
-            <section class=(STACK, " ", GAP_XS)>
+            <section class=STACK_GAP_XS>
                 <h3 class=HEADING_S>(title)</h3>
                 @for (time, lapp_path, entry) in entries {
-                    <div class=(STACK, " ", GAP_XS, " notice-entry")>
-                        <div class=(CLUSTER, " ", GAP_XS)>
+                    <div class=(STACK_GAP_XS, " notice-entry")>
+                        <div class=CLUSTER_GAP_XS>
                             <span class="notice-time">(time)</span>
                             (kind_label(entry.kind))
                             @if let (Some(name), Some(path)) = (&entry.lapp, lapp_path) {

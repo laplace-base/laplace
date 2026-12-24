@@ -580,7 +580,7 @@ async fn stop_of_a_busy_backend_is_told_as_stopping_until_it_is_terminated() {
 
     let (looping, ()) = tokio::join!(request(&state, "probe", "loop"), async {
         pause(50).await;
-        let info = state.lapps.stop_lapp("probe").await.unwrap().info();
+        let info = state.lapp_info(&state.lapps.stop_lapp("probe").await.unwrap());
         assert!(info.is_stopping && info.is_running);
         assert_eq!(info.back_state, BackState::Busy);
         assert!(
@@ -590,7 +590,7 @@ async fn stop_of_a_busy_backend_is_told_as_stopping_until_it_is_terminated() {
         );
 
         let started = Instant::now();
-        let info = state.lapps.terminate_lapp("probe").await.unwrap().info();
+        let info = state.lapp_info(&state.lapps.terminate_lapp("probe").await.unwrap());
         assert!(started.elapsed() < Duration::from_secs(1), "{:?}", started.elapsed());
         assert!(!info.is_stopping && !info.is_running);
         assert_eq!((info.back_state, info.busy_ms), (BackState::Stopped, None));
@@ -1516,7 +1516,7 @@ async fn stop_lapp_stops_the_backend_and_keeps_the_decisions() {
         .user_settings_read()
         .clone();
 
-    let info = state.lapps.stop_lapp("echo").await.unwrap().info();
+    let info = state.lapp_info(&state.lapps.stop_lapp("echo").await.unwrap());
     assert!(!info.is_running && info.has_backend);
     assert!(!state.lapps.is_running("echo"));
     assert_eq!(
@@ -1531,7 +1531,7 @@ async fn stop_lapp_stops_the_backend_and_keeps_the_decisions() {
     // The next request starts it anew.
     assert!(get(&state, "echo").await.is_ok());
 
-    let front_only = state.lapps.stop_lapp("front-only").await.unwrap().info();
+    let front_only = state.lapp_info(&state.lapps.stop_lapp("front-only").await.unwrap());
     assert!(!front_only.has_backend && !front_only.is_running);
     assert!(matches!(
         state.lapps.stop_lapp("missing").await,
@@ -1575,7 +1575,7 @@ async fn backend_is_started_without_a_window() {
 
     let started = state.lapps.start_lapp("echo").await.unwrap();
     assert!(started.is_running() && state.lapps.is_running("echo"));
-    assert_eq!(started.info().back_state, BackState::Running);
+    assert_eq!(state.lapp_info(&started).back_state, BackState::Running);
     // Started again, it is the same instance.
     assert!(state.lapps.start_lapp("echo").await.unwrap().is_running());
 
@@ -1662,6 +1662,331 @@ async fn back_hosts_change_stops_the_backend() {
         fs::read_to_string(fixture.settings().manifest_path("echo")).unwrap(),
         manifest
     );
+}
+
+/// A directory outside of the roots of a fixture, removed when dropped.
+struct OwnDir(PathBuf);
+
+impl OwnDir {
+    fn new(test: &str) -> Self {
+        let dir = env::temp_dir().join(format!("laplace-lapps-{}-{test}-own", process::id()));
+        fs::remove_dir_all(&dir).ok();
+        Self(dir)
+    }
+}
+
+impl Drop for OwnDir {
+    fn drop(&mut self) {
+        fs::remove_dir_all(&self.0).ok();
+    }
+}
+
+#[tokio::test]
+async fn data_directory_change_stops_the_backend_and_the_next_instance_works_in_the_new_one() {
+    let fixture = files_fixture("data-dir-change", &["file_write"], None);
+    let state = fixture.state();
+    let default = fixture.settings().data_root.join("probe");
+    let own = OwnDir::new("data-dir-change");
+
+    assert_eq!(request(&state, "probe", "write/note.txt").await.unwrap(), "ok");
+    assert!(default.join("note.txt").exists());
+    assert_eq!(state.lapps.lapps()[0].data_dir, default);
+
+    // The directory is made by the change; the data is not moved.
+    let query = UpdateQuery::new("probe").data_dir(Some(own.0.clone()));
+    let (entry, updated) = state.lapps.update_lapp(query.clone()).await.unwrap();
+    assert_eq!(updated, query);
+    assert!(!state.lapps.is_running("probe") && own.0.is_dir());
+    assert_eq!(state.lapp_info(&entry).data_dir, own.0);
+    assert!(!own.0.join("note.txt").exists() && default.join("note.txt").exists());
+
+    assert!(
+        request(&state, "probe", "read/note.txt")
+            .await
+            .unwrap()
+            .starts_with("error")
+    );
+    assert_eq!(request(&state, "probe", "write/new.txt").await.unwrap(), "ok");
+    assert!(own.0.join("new.txt").exists() && !default.join("new.txt").exists());
+    assert!(
+        fs::read_dir(&own.0).unwrap().count() == 1,
+        "the write check leaves nothing"
+    );
+
+    // The same once more changes nothing and stops nothing.
+    assert!(!state.lapps.update_lapp(query).await.unwrap().1.is_applied());
+    assert!(state.lapps.is_running("probe"));
+
+    // Back to the default one, which is in the file as no directory at all.
+    let back = UpdateQuery::new("probe").data_dir(None);
+    assert!(state.lapps.update_lapp(back).await.unwrap().1.is_applied());
+    assert!(!state.lapps.is_running("probe"));
+    assert_eq!(
+        request(&state, "probe", "read/note.txt").await.unwrap(),
+        "written by probe"
+    );
+    let config = fs::read_to_string(fixture.settings().user_config_path("probe")).unwrap();
+    assert!(!config.contains("data_dir"), "{config}");
+}
+
+#[tokio::test]
+async fn unfit_data_directory_changes_nothing_and_asking_about_one_creates_nothing() {
+    let fixture = files_fixture("data-dir-unfit", &["file_write"], None).lapp("other", MANIFEST, true, None);
+    let state = fixture.state();
+    let config_path = fixture.settings().user_config_path("probe");
+    let config = fs::read_to_string(&config_path).unwrap();
+    let own = OwnDir::new("data-dir-unfit");
+    let info = |dir: Option<PathBuf>| state.lapps.data_dir_info("probe", dir, &fixture.front_root());
+
+    assert_eq!(request(&state, "probe", "write/note.txt").await.unwrap(), "ok");
+
+    // A file is no directory, nor is anything under it; an empty path is none.
+    fs::create_dir_all(&own.0).unwrap();
+    let file = own.0.join("file");
+    fs::write(&file, "").unwrap();
+    for unfit in [file.clone(), file.join("sub"), PathBuf::new()] {
+        let result = state
+            .lapps
+            .update_lapp(UpdateQuery::new("probe").data_dir(Some(unfit.clone())))
+            .await;
+        assert!(
+            matches!(&result, Err(LappError::DataDir { name, .. }) if name.as_str() == "probe"),
+            "{unfit:?}: {:?}",
+            result.map(|(_, updated)| updated)
+        );
+    }
+    assert!(matches!(info(Some(file)), Err(LappError::DataDir { .. })));
+    assert!(matches!(info(Some(PathBuf::new())), Err(LappError::DataDir { .. })));
+    assert!(state.lapps.is_running("probe"));
+    assert_eq!(fs::read_to_string(&config_path).unwrap(), config);
+    assert_eq!(
+        state.lapps.lapps()[1].data_dir,
+        fixture.settings().data_root.join("probe")
+    );
+
+    // Asking tells where the path leads and what is there, and makes nothing.
+    let new = own.0.join("new/data");
+    let asked = info(Some(new.clone())).unwrap();
+    assert!(!asked.exists && !asked.has_data && asked.is_external, "{asked:?}");
+    assert_eq!(
+        (asked.path.as_path(), asked.data_dir.as_deref()),
+        (new.as_path(), Some(new.as_path()))
+    );
+    assert!(asked.shared_with.is_empty() && asked.last_run_version.is_none());
+    assert!(!new.exists() && !own.0.join("new").exists());
+
+    let inner = info(Some("archive".into())).unwrap();
+    assert!(!inner.is_external && !inner.exists, "{inner:?}");
+    assert!(!fixture.settings().data_root.join("probe/archive").exists());
+
+    let filled = info(Some(own.0.clone())).unwrap();
+    assert!(filled.exists && filled.has_data && filled.is_external, "{filled:?}");
+
+    // The directory in effect is not a change.
+    assert!(matches!(info(None), Err(LappError::DataDir { .. })));
+
+    // What the platform and the other lapps keep is told.
+    let settings = fixture.settings();
+    let shared = info(Some(settings.back_root.join("probe"))).unwrap();
+    assert_eq!(shared.shared_with, vec![settings.back_root.clone()]);
+    let shared = info(Some(settings.data_root.clone())).unwrap();
+    assert_eq!(shared.shared_with, [settings.data_root.join("other")]);
+    let shared = info(Some("../other/sub".into())).unwrap();
+    assert!(shared.is_external, "{shared:?}");
+    assert_eq!(shared.shared_with, [settings.data_root.join("other")]);
+
+    assert!(matches!(
+        state.lapps.data_dir_info("missing", None, &fixture.front_root()),
+        Err(LappError::NotFound(_))
+    ));
+}
+
+fn versioned_fixture(test: &str, name: &str, last_run_version: &str) -> Fixture {
+    Fixture::new(test).lapp_with_back(
+        name,
+        VERSIONED_MANIFEST,
+        Some("probe"),
+        Some(&format!(
+            "[allowed.permissions]\nfront = [\"invoke_back\"]\n\n[state]\nlast_run_version = \"{last_run_version}\"\n"
+        )),
+    )
+}
+
+#[tokio::test]
+async fn data_directory_changes_with_the_version_reset_or_kept() {
+    let fixture = versioned_fixture("data-dir-version", "probe", "0.1.0");
+    let state = fixture.state();
+    let own = OwnDir::new("data-dir-version");
+
+    assert_eq!(request(&state, "probe", "versions").await.unwrap(), "0.1.0 0.2.0");
+
+    // Reset: the data of the new directory is of no known version.
+    let reset = UpdateQuery::new("probe")
+        .data_dir(Some(own.0.clone()))
+        .reset_last_run_version(true);
+    assert_eq!(state.lapps.update_lapp(reset.clone()).await.unwrap().1, reset);
+    assert_eq!(last_run_version(&fixture, &state, "probe"), None);
+    assert_eq!(request(&state, "probe", "versions").await.unwrap(), "none 0.2.0");
+    assert_eq!(last_run_version(&fixture, &state, "probe").as_deref(), Some("0.2.0"));
+
+    // Kept: the data is said to be the same.
+    let kept = UpdateQuery::new("probe").data_dir(None);
+    assert!(state.lapps.update_lapp(kept).await.unwrap().1.is_applied());
+    assert_eq!(last_run_version(&fixture, &state, "probe").as_deref(), Some("0.2.0"));
+    assert_eq!(request(&state, "probe", "versions").await.unwrap(), "0.2.0 0.2.0");
+
+    // The version alone is not reset.
+    assert!(matches!(
+        state
+            .lapps
+            .update_lapp(UpdateQuery::new("probe").reset_last_run_version(true))
+            .await,
+        Err(LappError::Refused { .. })
+    ));
+    assert_eq!(last_run_version(&fixture, &state, "probe").as_deref(), Some("0.2.0"));
+}
+
+/// A start that is under way when the data directory changes is of the directory before: the
+/// version it would remember is not the one of the data in the new directory.
+#[tokio::test]
+async fn start_under_way_does_not_tell_the_version_of_the_new_data_directory() {
+    logged();
+
+    for (name, reset) in [("slow-reset", true), ("slow-kept", false)] {
+        let fixture = versioned_fixture(name, name, "sleep-700");
+        let state = fixture.state();
+        let own = OwnDir::new(name);
+
+        let change = async {
+            wait_for("init sleeps", || {
+                !logged_by(&format!("lapp::{name}"), "init sleeps").is_empty()
+            })
+            .await;
+            let query = UpdateQuery::new(name)
+                .data_dir(Some(own.0.clone()))
+                .reset_last_run_version(reset);
+            state.lapps.update_lapp(query).await.unwrap().1
+        };
+        let (versions, updated) = tokio::join!(request(&state, name, "versions"), change);
+
+        assert_eq!(versions.unwrap(), "sleep-700 0.2.0", "{name}");
+        assert_eq!(updated.reset_last_run_version, reset);
+        let expected = (!reset).then_some("sleep-700");
+        assert_eq!(last_run_version(&fixture, &state, name).as_deref(), expected, "{name}");
+
+        // The stop the change has asked for comes after the start; the next one is of the new
+        // directory, with the version the change has left.
+        wait_for("the backend stops", || !state.lapps.is_running(name)).await;
+        assert_eq!(last_run_version(&fixture, &state, name).as_deref(), expected, "{name}");
+        if reset {
+            assert_eq!(request(&state, name, "versions").await.unwrap(), "none 0.2.0");
+            assert_eq!(last_run_version(&fixture, &state, name).as_deref(), Some("0.2.0"));
+        }
+    }
+}
+
+#[tokio::test]
+async fn title_and_tags_of_the_user_are_kept_and_stop_nothing() {
+    let fixture = Fixture::new("texts").lapp("echo", MANIFEST, true, None);
+    let state = fixture.state();
+    assert!(get(&state, "echo").await.is_ok());
+
+    let query = UpdateQuery::new("echo")
+        .title("Mine")
+        .description("My echo")
+        .tags(Some(vec!["own".into()]));
+    let (entry, updated) = state.lapps.update_lapp(query.clone()).await.unwrap();
+    assert_eq!(updated, query);
+    assert!(state.lapps.is_running("echo"));
+
+    let info = state.lapp_info(&entry);
+    assert_eq!(
+        (info.title(), info.description(), info.tags()),
+        ("Mine", Some("My echo"), &["own".to_owned()][..])
+    );
+    assert_eq!(state.lapps.check_open("echo").unwrap().title(), "Mine");
+
+    // Read anew, as after a restart of the platform.
+    let info = fixture.state().lapps.lapps().remove(0);
+    assert_eq!((info.title(), info.tags()), ("Mine", &["own".to_owned()][..]));
+
+    let unset = UpdateQuery::new("echo").title("").description("").tags(None);
+    let (entry, _) = state.lapps.update_lapp(unset).await.unwrap();
+    let info = state.lapp_info(&entry);
+    assert_eq!((info.title(), info.description(), info.tags().len()), ("Test", None, 0));
+    assert!(state.lapps.is_running("echo"));
+}
+
+#[tokio::test]
+async fn lapp_request_rules_given_in_the_launcher_are_in_effect_at_once_and_stop_nothing() {
+    use laplace_settings::lapp::update::RequestDirection::{Incoming, Outgoing};
+    use laplace_settings::lapp::{HttpMethod, HttpMethods, LappRequestRule};
+
+    // Nothing is decided yet about either lapp, and the called one is installed as `echo2`.
+    let fixture = Fixture::new("lapp-request-update")
+        .lapp("caller", CALLER_MANIFEST, false, None)
+        .lapp("echo2", MANIFEST, true, None);
+    let state = fixture.state();
+    let call = || async { lapp_request(&state, "/api/hello", None).await };
+    let denied =
+        |result: Result<_, HttpError>| matches!(result, Err(HttpError::Lapp(LappError::LappRequestDenied { .. })));
+    let lapps = &state.lapps;
+    let update = |query: UpdateQuery| async move {
+        let (_, updated) = lapps.update_lapp(query.clone()).await.unwrap();
+        assert_eq!(updated, query);
+    };
+    let asked = LappRequestRule {
+        methods: HttpMethods::List(vec![HttpMethod::Get]),
+        request: "/api/*".into(),
+    };
+    let taken = LappRequestRule {
+        methods: HttpMethods::All,
+        request: "/api/*".into(),
+    };
+
+    assert!(get(&state, "echo2").await.is_ok());
+    // There is no `echo` on this device, and nothing says which lapp it is.
+    assert!(matches!(
+        call().await,
+        Err(HttpError::Lapp(LappError::NotFound(name))) if name == "echo"
+    ));
+
+    update(UpdateQuery::new("caller").allow_permission(FrontPermission::LappsOutgoing)).await;
+    update(UpdateQuery::new("caller").lapp_request_target("echo", Some("echo2".into()))).await;
+    update(UpdateQuery::new("caller").allow_lapp_request(Outgoing, "echo", asked.clone())).await;
+    assert!(denied(call().await), "the called lapp has not agreed yet");
+
+    update(UpdateQuery::new("echo2").allow_lapp_request(Incoming, "caller", taken.clone())).await;
+    assert!(denied(call().await), "the called lapp takes no requests of lapps yet");
+    assert!(state.lapps.is_running("echo2"), "a rule stops nothing");
+
+    // The permission is one: it stops the backend, as any other does.
+    update(UpdateQuery::new("echo2").allow_permission(laplace_settings::lapp::access::BackPermission::LappsIncoming))
+        .await;
+    assert_eq!(caller_headers(&call().await.unwrap()), ["caller"]);
+    assert!(state.lapps.is_running("echo2"));
+
+    // What the manifest does not ask for is refused.
+    assert!(matches!(
+        state
+            .lapps
+            .update_lapp(UpdateQuery::new("caller").allow_lapp_request(Outgoing, "echo", taken.clone()))
+            .await,
+        Err(LappError::Refused { .. })
+    ));
+
+    // Either side takes its rule back, and the request is denied again; the backend runs on.
+    update(UpdateQuery::new("echo2").deny_lapp_request(Incoming, "caller", taken.clone())).await;
+    assert!(denied(call().await));
+    update(UpdateQuery::new("echo2").allow_lapp_request(Incoming, "caller", taken)).await;
+    assert!(call().await.is_ok());
+    update(UpdateQuery::new("caller").deny_lapp_request(Outgoing, "echo", asked)).await;
+    assert!(call().await.is_err());
+    assert!(state.lapps.is_running("echo2"));
+
+    // The decisions are read back by a platform started anew.
+    let restarted = fixture.state();
+    assert!(restarted.lapps.get_entry("caller").is_some() && restarted.lapps.get_entry("echo2").is_some());
 }
 
 const CALLER_MANIFEST: &str = r#"

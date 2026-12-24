@@ -212,7 +212,7 @@ impl LappsManager {
                 error,
             })?;
 
-        let info = self.register(lapp_name)?.info();
+        let info = self.info(self.register(lapp_name)?.as_ref());
         self.remember_web_data();
         Ok(info)
     }
@@ -221,7 +221,7 @@ impl LappsManager {
 /// Where `path` leads: resolved by the file system — symlinks and all — as far as the path exists,
 /// and by its text from there on, where nothing can be a symlink. `canonicalize` alone would not do:
 /// a data directory need not exist before the backend of its lapp has run.
-fn resolved(path: &Path) -> PathBuf {
+pub(crate) fn resolved(path: &Path) -> PathBuf {
     let path = path::absolute(path).unwrap_or_else(|_| path.to_owned());
     let mut resolved = PathBuf::new();
     let mut exists = true;
@@ -247,7 +247,7 @@ fn resolved(path: &Path) -> PathBuf {
     resolved
 }
 
-fn has_entries(dir: &Path) -> bool {
+pub(crate) fn has_entries(dir: &Path) -> bool {
     fs::read_dir(dir).is_ok_and(|mut entries| entries.next().is_some())
 }
 
@@ -295,7 +295,7 @@ impl LappsManager {
             };
         };
 
-        let info = lapp.info();
+        let info = self.info(&lapp);
         // Outside of the default directory: absolute, or relative through `..` — by where the paths
         // lead, not by how they are written.
         let data_dir = resolved(&info.user_settings.data_dir(&self.settings().data_root, name));

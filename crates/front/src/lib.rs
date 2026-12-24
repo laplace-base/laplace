@@ -7,6 +7,7 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 
+use const_format::concatcp;
 use hypertext::prelude::{GlobalAttributes, HtmxAttributes, hypertext_elements};
 use hypertext::{Renderable, RenderableExt, rsx};
 use iconic::fontawesome;
@@ -15,7 +16,7 @@ use wasm_bindgen::prelude::*;
 use wingy_hypertext::appearance::Appearance::*;
 use wingy_hypertext::attributes::CommonAttributeSetters;
 use wingy_hypertext::attrs;
-use wingy_hypertext::class::{CLUSTER, GAP_XS, ICON, SIZE_SMALL, SPLIT, STACK};
+use wingy_hypertext::class::{CLUSTER, GAP_L, GAP_M, GAP_S, GAP_XL, GAP_XS, ICON, SIZE_SMALL, SPLIT, STACK};
 use wingy_hypertext::component::button::Button;
 use wingy_hypertext::htmx::HtmxSetters;
 use wingy_hypertext::layout::drawer::{Drawer, DrawerBody, DrawerHeader};
@@ -28,6 +29,9 @@ use wingy_hypertext_web::component::color_scheme_selector::{
 };
 use wingy_hypertext_web::component::dropdown::{init_dropdowns, listen_dropdowns};
 use wingy_hypertext_web::component::file_input::{init_file_inputs, listen_file_inputs};
+use wingy_hypertext_web::component::select::{init_selects, listen_selects};
+use wingy_hypertext_web::component::tag::listen_remove_tags;
+use wingy_hypertext_web::component::textarea::{init_textareas, listen_textareas};
 use wingy_hypertext_web::helper::popup::{init_popups, listen_popups};
 use wingy_hypertext_web::layout::dialog::{init_dialogs, listen_dialogs};
 use wingy_hypertext_web::layout::drawer::{init_drawers, listen_drawers};
@@ -40,6 +44,7 @@ use crate::reply::Reply;
 mod add;
 mod api;
 mod dashboard;
+mod data_dir;
 mod i18n;
 mod lapp;
 mod lapps;
@@ -51,6 +56,17 @@ mod reply;
 mod settings;
 #[cfg(test)]
 mod tests;
+
+pub const CLUSTER_GAP_XS: &str = concatcp!(CLUSTER, " ", GAP_XS);
+pub const CLUSTER_GAP_S: &str = concatcp!(CLUSTER, " ", GAP_S);
+pub const CLUSTER_GAP_M: &str = concatcp!(CLUSTER, " ", GAP_M);
+pub const CLUSTER_GAP_L: &str = concatcp!(CLUSTER, " ", GAP_L);
+pub const CLUSTER_GAP_XL: &str = concatcp!(CLUSTER, " ", GAP_XL);
+pub const STACK_GAP_XS: &str = concatcp!(STACK, " ", GAP_XS);
+pub const STACK_GAP_S: &str = concatcp!(STACK, " ", GAP_S);
+pub const STACK_GAP_M: &str = concatcp!(STACK, " ", GAP_M);
+pub const STACK_GAP_L: &str = concatcp!(STACK, " ", GAP_L);
+pub const STACK_GAP_XL: &str = concatcp!(STACK, " ", GAP_XL);
 
 /// The element the whole launcher is rendered into.
 pub const ROOT_SELECTOR: &str = "#root";
@@ -103,6 +119,9 @@ pub fn init() {
     listen_dialogs();
     listen_drawers();
     listen_file_inputs();
+    listen_selects();
+    listen_textareas();
+    listen_remove_tags();
     reinit();
 }
 
@@ -115,6 +134,8 @@ pub fn reinit() {
     init_dialogs();
     init_drawers();
     init_file_inputs();
+    init_selects();
+    init_textareas();
     init_color_scheme_selectors();
 }
 
@@ -135,6 +156,7 @@ pub async fn route(path: &str, params: &str) -> String {
     } else {
         add::route(path, &params, &current, &mut reply).await
             || remove::route(path, &params, &current, &mut reply).await
+            || data_dir::route(path, &params, &current, &mut reply).await
             || notifications::route(path, &params, &mut reply)
             || lapps::route(path, &params, &current, &mut reply).await
     };
@@ -195,7 +217,7 @@ fn shell(current: &Page<'_>, notice: Option<impl Renderable>) -> impl Renderable
     rsx! {
         <PageLayout>
             <header class=SPLIT>
-                <div class=(CLUSTER, " ", GAP_XS)>
+                <div class=CLUSTER_GAP_XS>
                     <Button
                         class="menu-button"
                         appearance=Plain
@@ -220,7 +242,7 @@ fn shell(current: &Page<'_>, notice: Option<impl Renderable>) -> impl Renderable
                         "Laplace"
                     </Button>
                 </div>
-                <div class=(CLUSTER, " ", GAP_XS)>
+                <div class=CLUSTER_GAP_XS>
                     @let lapps_title = t!("nav.lapps");
                     <Button
                         class=SIZE_SMALL
@@ -287,6 +309,7 @@ fn shell(current: &Page<'_>, notice: Option<impl Renderable>) -> impl Renderable
                     <div id=(nav::PAGE_ID) class=STACK hx-get=(path) hx-trigger="load" hx-swap="innerHTML"></div>
                     (add::dialog())
                     (remove::dialog())
+                    (data_dir::dialog())
                 </main>
                 <aside>
                 </aside>
