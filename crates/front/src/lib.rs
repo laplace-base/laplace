@@ -33,6 +33,7 @@ use wingy_hypertext_web::component::select::{init_selects, listen_selects};
 use wingy_hypertext_web::component::tag::listen_remove_tags;
 use wingy_hypertext_web::component::textarea::{init_textareas, listen_textareas};
 use wingy_hypertext_web::helper::popup::{init_popups, listen_popups};
+use wingy_hypertext_web::layout::details::{init_details, listen_details};
 use wingy_hypertext_web::layout::dialog::{init_dialogs, listen_dialogs};
 use wingy_hypertext_web::layout::drawer::{init_drawers, listen_drawers};
 use wingy_hypertext_web::{init_page_element, listen_click_actions};
@@ -117,6 +118,7 @@ pub fn init() {
     listen_popups();
     listen_dropdowns();
     listen_dialogs();
+    listen_details();
     listen_drawers();
     listen_file_inputs();
     listen_selects();
@@ -132,6 +134,7 @@ pub fn reinit() {
     init_popups();
     init_dropdowns();
     init_dialogs();
+    init_details();
     init_drawers();
     init_file_inputs();
     init_selects();

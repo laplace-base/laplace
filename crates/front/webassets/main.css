@@ -254,28 +254,20 @@ button.tile-open:focus-visible {
   font-size: var(--wa-font-size-s);
 }
 
-/* The page of a lapp: the groups of its settings under their headings */
-.lapp-settings-heading {
-  margin: 0;
-  padding-bottom: var(--wa-space-2xs);
-  border-bottom: var(--wa-border-width-s) solid var(--wa-color-surface-border);
+/* The page of a lapp: what a section shows takes its width, a field with its buttons no more than
+   reads well */
+.lapp-settings-section > * {
+  flex: 1 1 auto;
+  min-inline-size: 0;
 }
 
-/* A group whose every section is empty takes no room either */
-.lapp-settings-group:not(:has(.lapp-settings-section:not(:empty))) {
-  display: none;
+.lapp-settings-section form {
+  max-inline-size: 36rem;
 }
 
 .lapp-settings-note {
   display: block;
   color: var(--wa-color-text-quiet);
-}
-
-.lapp-text-field form,
-.lapp-text-field .input,
-.lapp-text-field .textarea {
-  flex: 1 1 16rem;
-  min-inline-size: 0;
 }
 
 /* The narrowing of a host entry, under its switch */

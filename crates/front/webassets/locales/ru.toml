@@ -142,6 +142,7 @@
 "lapps.cleaned" = "Данные окна '%{name}' очищены."
 "lapps.menu" = "Действия"
 "settings.group.general" = "Общие"
+"settings.group.about" = "Описание и теги"
 "settings.group.permissions" = "Права"
 "settings.group.network" = "Сеть"
 "settings.group.requests" = "Запросы между лаппами"

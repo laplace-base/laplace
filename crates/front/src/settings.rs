@@ -1,6 +1,7 @@
 //! The user decisions about a lapp, on its page: everything the decisions file of the lapp can
-//! say. The settings are in groups under headings — general, permissions, network, requests
-//! between lapps, data, execution — and every group is of [`Section`]s.
+//! say. The settings are in groups — general, description and tags, permissions, network,
+//! requests between lapps, data, execution — each a `Details` block of [`Section`]s; the general
+//! ones and the permissions are open from the start.
 //!
 //! Every control posts to `/lapps/<name>/update`: a switch or a checkbox on `change`, a text field
 //! by the button of its form. The `hx-vals` of the control say what changes and carry what the
@@ -31,7 +32,7 @@ use serde_json::json;
 use wingy_hypertext::appearance::Appearance::*;
 use wingy_hypertext::attributes::CommonAttributeSetters;
 use wingy_hypertext::attrs;
-use wingy_hypertext::class::{CHECKBOX_GROUP_ITEMS, GAP_S, HEADING_L, HINT, LABEL, SIZE_SMALL, STACK};
+use wingy_hypertext::class::{CHECKBOX_GROUP_ITEMS, HINT, LABEL, SIZE_SMALL};
 use wingy_hypertext::component::badge::Badge;
 use wingy_hypertext::component::button::Button;
 use wingy_hypertext::component::checkbox::Checkbox;
@@ -42,6 +43,7 @@ use wingy_hypertext::component::switch::Switch;
 use wingy_hypertext::component::tag::Tag;
 use wingy_hypertext::component::textarea::{Textarea, TextareaParamBuilder};
 use wingy_hypertext::htmx::HtmxSetters;
+use wingy_hypertext::layout::details::{Details, DetailsBody, DetailsHeader};
 use wingy_hypertext::variant::Variant::*;
 
 use crate::{CLUSTER_GAP_S, CLUSTER_GAP_XS, STACK_GAP_M, STACK_GAP_S, STACK_GAP_XS, data_dir, lapps};
@@ -67,9 +69,9 @@ pub(crate) use control;
 pub enum Section {
     /// Enabled, autoload.
     General,
-    /// The title and the description: apart from the switches, whose change must not take away a
-    /// text that is not saved yet.
-    Texts,
+    /// Apart from the switches, whose change must not take away a text that is not saved yet.
+    Title,
+    Description,
     Tags,
     Permissions(LappSide),
     Hosts(LappSide),
@@ -81,20 +83,54 @@ pub enum Section {
     CallTimeout,
 }
 
-/// The sections under their headings, in the order of the page.
-const GROUPS: [(&str, &[Section]); 6] = [
-    ("general", &[Section::General, Section::Texts, Section::Tags]),
-    ("permissions", &[
-        Section::Permissions(LappSide::Front),
-        Section::Permissions(LappSide::Back),
-    ]),
-    ("network", &[
-        Section::Hosts(LappSide::Front),
-        Section::Hosts(LappSide::Back),
-    ]),
-    ("requests", &[Section::Requests]),
-    ("data", &[Section::DataDir, Section::WebData]),
-    ("execution", &[Section::CallTimeout]),
+/// A group of the settings: a block of the page that opens and closes.
+struct GroupOf {
+    name: &'static str,
+    /// Whether the block is open when the page is rendered.
+    open: bool,
+    sections: &'static [Section],
+}
+
+/// The groups in the order of the page.
+const GROUPS: [GroupOf; 7] = [
+    GroupOf {
+        name: "general",
+        open: true,
+        sections: &[Section::General, Section::Title],
+    },
+    GroupOf {
+        name: "about",
+        open: false,
+        sections: &[Section::Description, Section::Tags],
+    },
+    GroupOf {
+        name: "permissions",
+        open: true,
+        sections: &[
+            Section::Permissions(LappSide::Front),
+            Section::Permissions(LappSide::Back),
+        ],
+    },
+    GroupOf {
+        name: "network",
+        open: false,
+        sections: &[Section::Hosts(LappSide::Front), Section::Hosts(LappSide::Back)],
+    },
+    GroupOf {
+        name: "requests",
+        open: false,
+        sections: &[Section::Requests],
+    },
+    GroupOf {
+        name: "data",
+        open: false,
+        sections: &[Section::DataDir, Section::WebData],
+    },
+    GroupOf {
+        name: "execution",
+        open: false,
+        sections: &[Section::CallTimeout],
+    },
 ];
 
 impl Section {
@@ -109,7 +145,8 @@ impl Section {
 
         match params.get("field").map(String::as_str).unwrap_or_default() {
             "enabled" | "autoload" => vec![Self::General],
-            "title" | "description" => vec![Self::Texts],
+            "title" => vec![Self::Title],
+            "description" => vec![Self::Description],
             "tag_add" | "tag_remove" | "tags_default" => vec![Self::Tags],
             "clean_web_data" => vec![Self::WebData],
             "permission" => side()
@@ -141,7 +178,8 @@ impl Section {
     fn id(self) -> &'static str {
         match self {
             Self::General => "lapp-general",
-            Self::Texts => "lapp-texts",
+            Self::Title => "lapp-title",
+            Self::Description => "lapp-description",
             Self::Tags => "lapp-tags",
             Self::Permissions(LappSide::Front) => "lapp-front-permissions",
             Self::Permissions(LappSide::Back) => "lapp-back-permissions",
@@ -449,9 +487,12 @@ fn rule_label(rule: &LappRequestRule) -> String {
 pub fn sections<'a>(lapp: &'a LappInfo, lapps: &'a [LappInfo]) -> impl Renderable + 'a {
     let groups: Vec<Group> = GROUPS
         .iter()
-        .map(|(name, sections)| Group {
-            title: t!(format!("settings.group.{name}")).into_owned(),
-            parts: sections
+        .map(|group| Group {
+            id: format!("lapp-group-{}", group.name),
+            title: t!(format!("settings.group.{}", group.name)).into_owned(),
+            open: group.open,
+            parts: group
+                .sections
                 .iter()
                 .map(|section| (*section, content(lapp, lapps, *section)))
                 .collect(),
@@ -459,22 +500,41 @@ pub fn sections<'a>(lapp: &'a LappInfo, lapps: &'a [LappInfo]) -> impl Renderabl
         .collect();
 
     rsx! {
-        @for group in &groups {
-            <div class=(STACK_GAP_S, " lapp-settings-group")>
+        <div class=STACK_GAP_S>
+            @for group in &groups {
                 @if group.parts.iter().any(|(_, content)| !content.is_empty()) {
-                    <h2 class=(HEADING_L, " lapp-settings-heading")>(group.title.as_str())</h2>
+                    <Details
+                        id=(group.id.as_str())
+                        class="lapp-settings-group"
+                        open=(group.open)
+                    >
+                        <DetailsHeader>
+                            <strong>(group.title.as_str())</strong>
+                        </DetailsHeader>
+                        <DetailsBody>
+                            <div class=STACK_GAP_M>
+                                @for (section, content) in &group.parts {
+                                    (wrapped(*section, content.as_str(), false))
+                                }
+                            </div>
+                        </DetailsBody>
+                    </Details>
+                } @else {
+                    // Nothing to decide: no block, only the places of its sections.
+                    @for (section, content) in &group.parts {
+                        (wrapped(*section, content.as_str(), false))
+                    }
                 }
-                @for (section, content) in &group.parts {
-                    (wrapped(*section, content.as_str(), false))
-                }
-            </div>
-        }
+            }
+        </div>
     }
 }
 
-/// The sections under a heading, rendered.
+/// A group of the settings, rendered.
 struct Group {
+    id: String,
     title: String,
+    open: bool,
     parts: Vec<(Section, String)>,
 }
 
@@ -497,7 +557,8 @@ fn wrapped(section: Section, content: &str, oob: bool) -> impl Renderable + '_ {
 fn content(lapp: &LappInfo, lapps: &[LappInfo], section: Section) -> String {
     match section {
         Section::General => general(lapp).render(),
-        Section::Texts => texts(lapp).render(),
+        Section::Title => text_field(lapp, TextField::Title).render(),
+        Section::Description => text_field(lapp, TextField::Description).render(),
         Section::Tags => tags(lapp).render(),
         Section::Permissions(side) => permissions(lapp, side).render(),
         Section::Hosts(side) => hosts(lapp, side).render(),
@@ -567,135 +628,76 @@ fn general(lapp: &LappInfo) -> impl Renderable + '_ {
     }
 }
 
-/// The title and the description: fields of their own, each saved by its button. The value of
-/// the manifest is the placeholder of an empty field and is told under a filled one, next to the
-/// button that gives the text back to the manifest.
-fn texts(lapp: &LappInfo) -> impl Renderable + '_ {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TextField {
+    Title,
+    Description,
+}
+
+/// The title or the description: a field of its own, saved by its button. The value of the
+/// manifest is the placeholder of an empty field and is told under a filled one, with the button
+/// that gives the text back to the manifest.
+fn text_field(lapp: &LappInfo, field: TextField) -> impl Renderable + '_ {
     let path = update_path(lapp);
     let manifest = &lapp.manifest_settings.application;
     let user = &lapp.user_settings.application;
-    let user_title = user.title.as_deref();
-    let user_description = user.description.as_deref();
-    let manifest_title = if manifest.title.is_empty() {
-        lapp.name.as_str()
-    } else {
-        manifest.title.as_str()
+    let (name, label, own, of_manifest) = match field {
+        // What is in effect without a title of the user: the title of the manifest, else the name.
+        TextField::Title => (
+            "title",
+            t!("settings.lapp_title"),
+            user.title.as_deref(),
+            Some(manifest.title.as_str())
+                .filter(|title| !title.is_empty())
+                .unwrap_or(lapp.name.as_str()),
+        ),
+        TextField::Description => (
+            "description",
+            t!("settings.lapp_description"),
+            user.description.as_deref(),
+            manifest.description.as_deref().unwrap_or_default(),
+        ),
     };
-    let hint_title = match user_title {
+    let hint = match own {
         None => t!("settings.from_manifest"),
-        Some(_) if manifest_title.is_empty() => t!("settings.manifest_has_none"),
-        Some(_) => t!("settings.in_manifest", value = manifest_title),
+        Some(_) if of_manifest.is_empty() => t!("settings.manifest_has_none"),
+        Some(_) => t!("settings.in_manifest", value = of_manifest),
     };
-    let manifest_description = manifest.description.as_deref().unwrap_or_default();
-    let hint_description = match user_description {
-        None => t!("settings.from_manifest"),
-        Some(_) if manifest_description.is_empty() => t!("settings.manifest_has_none"),
-        Some(_) => t!("settings.in_manifest", value = manifest_description),
-    };
+    let vals = format!(r#"{{"field":"{name}"}}"#);
+    let reset_vals = format!(r#"{{"field":"{name}","text":""}}"#);
 
     rsx! {
-        <div class=STACK_GAP_M>
-            <form
-                class=STACK_GAP_XS
-                hx-post=(path.as_str())
-                hx-vals=(r#"{"field":"title"}"#)
-                hx-swap="none"
-            >
-                <Input
-                    class=SIZE_SMALL
-                    name="text"
-                    value=(user_title.unwrap_or_default())
-                    placeholder=(manifest_title)
-                    label=(t!("settings.lapp_title"))
-                    hint=(hint_title.as_ref())
-                />
-                <div class=CLUSTER_GAP_XS>
-                    <Button class=SIZE_SMALL appearance=Filled>(t!("settings.save"))</Button>
-                    @if user_title.is_some() {
-                        (action(path.as_str(), r#"{"field":"title","text":""}"#, t!("settings.to_manifest").into_owned(), false))
-                    }
-                </div>
-            </form>
-            <form
-                class=STACK_GAP_XS
-                hx-post=(path.as_str())
-                hx-vals=(r#"{"field":"description"}"#)
-                hx-swap="none"
-            >
+        <form class=STACK_GAP_XS hx-post=(path.as_str()) hx-vals=(vals.as_str()) hx-swap="none">
+            @if field == TextField::Description {
                 <Textarea
                     class=SIZE_SMALL
                     name="text"
                     rows=2
-                    value=(user_description.unwrap_or_default())
-                    placeholder=(manifest_description)
-                    label=(t!("settings.lapp_description"))
-                    hint=(hint_description.as_ref())
+                    value=(own.unwrap_or_default())
+                    placeholder=(of_manifest)
+                    label=(label.as_ref())
+                    hint=(hint.as_ref())
                 />
-                <div class=CLUSTER_GAP_XS>
-                    <Button class=SIZE_SMALL appearance=Filled>(t!("settings.save"))</Button>
-                    @if user_description.is_some() {
-                        (action(path.as_str(), r#"{"field":"description","text":""}"#, t!("settings.to_manifest").into_owned(), false))
-                    }
-                </div>
-            </form>
-        </div>
+            } @else {
+                <Input
+                    class=SIZE_SMALL
+                    name="text"
+                    value=(own.unwrap_or_default())
+                    placeholder=(of_manifest)
+                    label=(label.as_ref())
+                    hint=(hint.as_ref())
+                />
+            }
+            <div class=CLUSTER_GAP_XS>
+                <Button class=SIZE_SMALL appearance=Filled>(t!("settings.save"))</Button>
+                // Its own values go over those of the form: the text it sends is the empty one.
+                @if own.is_some() {
+                    (action(path.as_str(), reset_vals.as_str(), t!("settings.to_manifest").into_owned(), false))
+                }
+            </div>
+        </form>
     }
 }
-
-// fn text_field<'a>(
-//     path: String,
-//     field: &'static str,
-//     label: String,
-//     own: Option<&'a str>,
-//     manifest: &'a str,
-// ) -> impl Renderable + 'a {
-//     let vals = format!(r#"{{"field":"{field}"}}"#);
-//     let reset_vals = format!(r#"{{"field":"{field}","text":""}}"#);
-//     let hint = match own {
-//         None => t!("settings.from_manifest"),
-//         Some(_) if manifest.is_empty() => t!("settings.manifest_has_none"),
-//         Some(_) => t!("settings.in_manifest", value = manifest),
-//     }
-//     .into_owned();
-//     let value = own.unwrap_or_default();
-
-//     rsx! {
-//         <div class=(CLUSTER, " ", GAP_XS, " wa-align-items-end lapp-text-field")>
-//             <form
-//                 class=(CLUSTER, " ", GAP_XS, " wa-align-items-end")
-//                 hx-post=(path.as_str())
-//                 hx-vals=(vals.as_str())
-//                 hx-swap="none"
-//             >
-//                 @if field == "description" {
-//                     <Textarea
-//                         class=SIZE_SMALL
-//                         name="text"
-//                         rows=2
-//                         value=(value)
-//                         placeholder=(manifest)
-//                         label=(label.as_str())
-//                         hint=(hint.as_str())
-//                     />
-//                 } @else {
-//                     <Input
-//                         class=SIZE_SMALL
-//                         name="text"
-//                         value=(value)
-//                         placeholder=(manifest)
-//                         label=(label.as_str())
-//                         hint=(hint.as_str())
-//                     />
-//                 }
-//                 <Button class=SIZE_SMALL appearance=Outlined>(t!("settings.save"))</Button>
-//             </form>
-//             // Outside of the form, so that the text of the field does not go with it.
-//             @if own.is_some() {
-//                 (action(path.as_str(), reset_vals.as_str(), t!("settings.to_manifest").into_owned(), false))
-//             }
-//         </div>
-//     }
-// }
 
 /// The tags in effect, each removable, a field for a new one and the way back to the tags of the
 /// manifest. Any change makes the list the one of the user.
@@ -721,7 +723,7 @@ fn tags(lapp: &LappInfo) -> impl Renderable + '_ {
     };
 
     rsx! {
-        <div class=STACK_GAP_XS>
+        <div class=STACK_GAP_S>
             <span class=LABEL>(t!("settings.tags"))</span>
             <div class=CLUSTER_GAP_XS>
                 @for (tag, vals) in &rows {
@@ -742,16 +744,22 @@ fn tags(lapp: &LappInfo) -> impl Renderable + '_ {
                     <span class="lapp-settings-label">(t!("settings.no_tags"))</span>
                 }
             </div>
-            <div class=CLUSTER_GAP_XS>
-                <form class=CLUSTER_GAP_XS hx-post=(path.as_str()) hx-vals=(add_vals.as_str()) hx-swap="none">
-                    <Input class=SIZE_SMALL name="tag" placeholder=(t!("settings.tag_placeholder")) />
-                    <Button class=SIZE_SMALL appearance=Outlined>(t!("settings.add"))</Button>
-                </form>
+            <form class=STACK_GAP_XS hx-post=(path.as_str()) hx-vals=(add_vals.as_str()) hx-swap="none">
+                <div class=CLUSTER_GAP_XS style="align-items: flex-start">
+                    <Input
+                        class=SIZE_SMALL
+                        name="tag"
+                        placeholder=(t!("settings.tag_placeholder"))
+                        hint=(hint.as_ref())
+                    />
+                    <Button class=SIZE_SMALL appearance=Filled>(t!("settings.add"))</Button>
+                </div>
                 @if own {
-                    (action(path.as_str(), r#"{"field":"tags_default"}"#, t!("settings.to_manifest").into_owned(), false))
+                    <div class=CLUSTER_GAP_XS>
+                        (action(path.as_str(), r#"{"field":"tags_default"}"#, t!("settings.to_manifest").into_owned(), false))
+                    </div>
                 }
-            </div>
-            (note(hint.as_ref()))
+            </form>
         </div>
     }
 }
@@ -1113,9 +1121,11 @@ fn hosts(lapp: &LappInfo, side: LappSide) -> impl Renderable + '_ {
                 }
                 // Any host, or a network inside one the manifest asks for.
                 @if open || networks {
-                    <form class=CLUSTER_GAP_XS hx-post=(path.as_str()) hx-vals=(add_vals.as_str()) hx-swap="none">
+                    <form class=STACK_GAP_XS hx-post=(path.as_str()) hx-vals=(add_vals.as_str()) hx-swap="none">
                         <Input class=SIZE_SMALL name="host" placeholder=(placeholder.as_str()) />
-                        <Button class=SIZE_SMALL appearance=Outlined>(t!("settings.allow"))</Button>
+                        <div>
+                            <Button class=SIZE_SMALL appearance=Filled>(t!("settings.allow"))</Button>
+                        </div>
                     </form>
                 }
             </CheckboxGroup>
@@ -1152,28 +1162,27 @@ fn narrowing_controls<'a>(path: &'a str, narrowing: &'a Narrowing) -> impl Rende
                 </div>
             }
             @if let Some(edit) = &narrowing.edit {
-                <form
-                    class=(CLUSTER_GAP_XS, " wa-align-items-end")
-                    hx-post=(path)
-                    hx-vals=(edit.vals.as_str())
-                    hx-swap="none"
-                >
-                    <Input
-                        class=SIZE_SMALL
-                        name="network"
-                        value=(edit.network.as_str())
-                        label=(t!("settings.network"))
-                    />
-                    @if let Some(ports) = &edit.ports {
+                <form class=STACK_GAP_XS hx-post=(path) hx-vals=(edit.vals.as_str()) hx-swap="none">
+                    <div class=CLUSTER_GAP_XS>
                         <Input
                             class=SIZE_SMALL
-                            name="ports"
-                            value=(ports.as_str())
-                            label=(t!("settings.ports_label"))
-                            placeholder=(t!("settings.any_port"))
+                            name="network"
+                            value=(edit.network.as_str())
+                            label=(t!("settings.network"))
                         />
-                    }
-                    <Button class=SIZE_SMALL appearance=Outlined>(t!("settings.set"))</Button>
+                        @if let Some(ports) = &edit.ports {
+                            <Input
+                                class=SIZE_SMALL
+                                name="ports"
+                                value=(ports.as_str())
+                                label=(t!("settings.ports_label"))
+                                placeholder=(t!("settings.any_port"))
+                            />
+                        }
+                    </div>
+                    <div>
+                        <Button class=SIZE_SMALL appearance=Outlined>(t!("settings.set"))</Button>
+                    </div>
                 </form>
             }
         </div>
@@ -1354,7 +1363,7 @@ fn requests<'a>(lapp: &'a LappInfo, lapps: &'a [LappInfo]) -> impl Renderable + 
 
     rsx! {
         @if !outgoing.is_empty() {
-            <div class=(STACK, " ", GAP_S, " lapp-requests")>
+            <div class=(STACK_GAP_S, " lapp-requests")>
                 <strong class=LABEL>(t!("settings.outgoing_requests"))</strong>
                 @if let Some(unused) = &outgoing_unused {
                     (note(unused.as_ref()))
@@ -1368,7 +1377,7 @@ fn requests<'a>(lapp: &'a LappInfo, lapps: &'a [LappInfo]) -> impl Renderable + 
                             }
                         </div>
                         <form
-                            class=(CLUSTER_GAP_XS, " wa-align-items-end")
+                            class=STACK_GAP_XS
                             hx-post=(path.as_str())
                             hx-vals=(requests.target_vals.as_str())
                             hx-swap="none"
@@ -1378,7 +1387,9 @@ fn requests<'a>(lapp: &'a LappInfo, lapps: &'a [LappInfo]) -> impl Renderable + 
                                     <SelectOption value=(name.as_str()) selected=(*is_target)>(label)</SelectOption>
                                 }
                             </Select>
-                            <Button class=SIZE_SMALL appearance=Outlined>(t!("settings.set"))</Button>
+                            <div>
+                                <Button class=SIZE_SMALL appearance=Filled>(t!("settings.set"))</Button>
+                            </div>
                         </form>
                         @for (label, allowed, vals) in &requests.rules {
                             <Switch name="value" value="true" checked=(*allowed) attrs=(control!(path, vals))>
@@ -1436,7 +1447,7 @@ fn requests<'a>(lapp: &'a LappInfo, lapps: &'a [LappInfo]) -> impl Renderable + 
                     hx-swap="none"
                 >
                     <span class="lapp-settings-label">(t!("settings.new_request"))</span>
-                    <div class=(CLUSTER_GAP_XS, " wa-align-items-end")>
+                    <div class=CLUSTER_GAP_XS>
                         <Select
                             class=SIZE_SMALL
                             name="caller"
@@ -1462,7 +1473,7 @@ fn requests<'a>(lapp: &'a LappInfo, lapps: &'a [LappInfo]) -> impl Renderable + 
                     </div>
                     (note(t!("settings.new_request_hint")))
                     <div>
-                        <Button class=SIZE_SMALL appearance=Outlined>(t!("settings.allow"))</Button>
+                        <Button class=SIZE_SMALL appearance=Filled>(t!("settings.allow"))</Button>
                     </div>
                 </form>
             </div>
@@ -1490,35 +1501,36 @@ fn data_dir(lapp: &LappInfo) -> impl Renderable + '_ {
                     <code class="lapp-data-dir">(dir)</code>
                     <span class="lapp-settings-label">(source)</span>
                 </div>
-                <div class=(CLUSTER_GAP_XS, " wa-align-items-end")>
-                    <form
-                        class=(CLUSTER_GAP_XS, " wa-align-items-end")
-                        hx-post=(check.as_str())
-                        hx-target=(data_dir::BODY_SELECTOR)
-                        hx-swap="innerHTML"
-                    >
-                        <Input
-                            class=SIZE_SMALL
-                            name="path"
-                            placeholder=(t!("settings.data_dir_placeholder"))
-                            hint=(t!("settings.data_dir_hint"))
-                        />
-                        <Button class=SIZE_SMALL appearance=Outlined>(t!("settings.data_dir_change"))</Button>
-                    </form>
-                    @if own {
-                        <Button
-                            class=SIZE_SMALL
-                            appearance=Outlined
-                            attrs=(attrs!("type" = &"button"))
-                            hx_post=(check.clone())
-                            hx_vals=(data_dir::DEFAULT_VALS)
-                            hx_target=(data_dir::BODY_SELECTOR)
-                            hx_swap="innerHTML"
-                        >
-                            (t!("settings.data_dir_to_default"))
-                        </Button>
-                    }
-                </div>
+                <form
+                    class=STACK_GAP_XS
+                    hx-post=(check.as_str())
+                    hx-target=(data_dir::BODY_SELECTOR)
+                    hx-swap="innerHTML"
+                >
+                    <Input
+                        class=SIZE_SMALL
+                        name="path"
+                        placeholder=(t!("settings.data_dir_placeholder"))
+                        hint=(t!("settings.data_dir_hint"))
+                    />
+                    <div class=CLUSTER_GAP_XS>
+                        <Button class=SIZE_SMALL appearance=Filled>(t!("settings.data_dir_change"))</Button>
+                        // Its own values go over those of the form: the default one is asked for.
+                        @if own {
+                            <Button
+                                class=SIZE_SMALL
+                                appearance=Outlined
+                                attrs=(attrs!("type" = &"button"))
+                                hx_post=(check.clone())
+                                hx_vals=(data_dir::DEFAULT_VALS)
+                                hx_target=(data_dir::BODY_SELECTOR)
+                                hx_swap="innerHTML"
+                            >
+                                (t!("settings.data_dir_to_default"))
+                            </Button>
+                        }
+                    </div>
+                </form>
             </div>
         }
     }
@@ -1554,12 +1566,7 @@ fn call_timeout(lapp: &LappInfo) -> impl Renderable + '_ {
 
     rsx! {
         @if lapp.has_backend {
-            <form
-                class=(CLUSTER_GAP_XS, " wa-align-items-end")
-                hx-post=(path.as_str())
-                hx-vals=r#"{"field":"call_timeout"}"#
-                hx-swap="none"
-            >
+            <form class=STACK_GAP_XS hx-post=(path.as_str()) hx-vals=r#"{"field":"call_timeout"}"# hx-swap="none">
                 <Input
                     class=SIZE_SMALL
                     input_type=(InputType::Number)
@@ -1568,7 +1575,9 @@ fn call_timeout(lapp: &LappInfo) -> impl Renderable + '_ {
                     label=(t!("settings.call_timeout"))
                     hint=(t!("settings.call_timeout_hint"))
                 />
-                <Button class=SIZE_SMALL appearance=Outlined>(t!("settings.set"))</Button>
+                <div>
+                    <Button class=SIZE_SMALL appearance=Filled>(t!("settings.set"))</Button>
+                </div>
             </form>
         }
     }

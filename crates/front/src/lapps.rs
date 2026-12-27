@@ -523,7 +523,7 @@ fn list<'a>(lapps: &'a [LappInfo], leftover_names: &'a [String], oob: bool) -> i
     }
 }
 
-fn row(lapp: &LappInfo) -> impl Renderable + '_ {
+pub(crate) fn row(lapp: &LappInfo) -> impl Renderable + '_ {
     let manifest = &lapp.manifest_settings;
     let lapp_page = Page::lapp(&lapp.name).path();
     let menu_id = format!("row-menu-{}", lapp.name);
@@ -564,7 +564,7 @@ fn row(lapp: &LappInfo) -> impl Renderable + '_ {
                     class=SIZE_SMALL
                     variant=Neutral
                     appearance=Plain
-                    attrs=(attrs!("title" = &settings_hint))
+                    attrs=(attrs!("title" = &settings_hint, "data-nav" = &""))
                     hx_get = (Page::lapp(&lapp.name).path())
                     hx_target = (nav::PAGE_SELECTOR)
                     hx_swap = "innerHTML"

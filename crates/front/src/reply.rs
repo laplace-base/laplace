@@ -49,7 +49,10 @@ impl Reply {
     /// Takes the question about the backend of the lapp `name` away: it is answered.
     pub fn forget_stopping(&mut self, name: &str) {
         let id = lapps::stopping_id(name);
-        self.push(rsx! { <div id=(id) hx-swap-oob="delete"></div> });
+        // Only a question that is on the page: htmx reports what comes out of band to nowhere.
+        if wasm_dom::existing::document().get_element_by_id(&id).is_some() {
+            self.push(rsx! { <div id=(id) hx-swap-oob="delete"></div> });
+        }
     }
 
     /// Puts the content of `inner` into the element `id` of the page, out of band, and takes over

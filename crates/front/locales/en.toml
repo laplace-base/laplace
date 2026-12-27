@@ -143,6 +143,7 @@
 "lapps.cleaned" = "The window data of '%{name}' is cleaned."
 "lapps.menu" = "Actions"
 "settings.group.general" = "General"
+"settings.group.about" = "Description and tags"
 "settings.group.permissions" = "Permissions"
 "settings.group.network" = "Network"
 "settings.group.requests" = "Requests between lapps"

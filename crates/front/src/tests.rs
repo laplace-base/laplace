@@ -237,7 +237,8 @@ fn settings_change_renders_its_section_only() {
     for (pairs, sections) in [
         (&[("field", "enabled")][..], vec![Section::General]),
         (&[("field", "autoload")], vec![Section::General]),
-        (&[("field", "title")], vec![Section::Texts]),
+        (&[("field", "title")], vec![Section::Title]),
+        (&[("field", "description")], vec![Section::Description]),
         (&[("field", "tag_remove")], vec![Section::Tags]),
         (&[("field", "clean_web_data")], vec![Section::WebData]),
         // A permission is seen where it is given and where the decisions it puts into effect are.
@@ -268,7 +269,8 @@ fn settings_change_renders_its_section_only() {
     let all = html(settings::sections(&lapp, &[]));
     for id in [
         "lapp-general",
-        "lapp-texts",
+        "lapp-title",
+        "lapp-description",
         "lapp-tags",
         "lapp-front-permissions",
         "lapp-back-permissions",
@@ -330,25 +332,48 @@ lapp_name = "todo"
 outgoing = [{ methods = ["get"], request = "/api/*" }]
 "#;
 
-fn headings(html: &str) -> Vec<&str> {
-    html.split("lapp-settings-heading\">")
+/// The groups of the settings `html` shows, each with whether it is open from the start.
+fn groups(html: &str) -> Vec<(&str, bool)> {
+    html.split("<details ")
         .skip(1)
-        .map(|rest| &rest[..rest.find('<').unwrap()])
+        .map(|rest| {
+            let attributes = &rest[..rest.find('>').unwrap()];
+            let summary = &rest[rest.find("details-summary\">").unwrap() + "details-summary\">".len()..];
+            let summary = summary.strip_prefix("<strong>").unwrap_or(summary);
+            (&summary[..summary.find('<').unwrap()], attributes.contains(" open"))
+        })
         .collect()
+}
+
+fn headings(html: &str) -> Vec<&str> {
+    groups(html).into_iter().map(|(title, _)| title).collect()
 }
 
 #[test]
 fn groups_are_those_the_lapp_has_something_to_decide_in() {
     let full = lapp_of("full", FULL_MANIFEST);
     let all = html(settings::sections(&full, &[]));
-    assert_eq!(headings(&all), [
-        "General",
-        "Permissions",
-        "Network",
-        "Requests between lapps",
-        "Data",
-        "Execution"
+    // Every group is a block that opens; the general settings and the permissions are open.
+    assert_eq!(groups(&all), [
+        ("General", true),
+        ("Description and tags", false),
+        ("Permissions", true),
+        ("Network", false),
+        ("Requests between lapps", false),
+        ("Data", false),
+        ("Execution", false)
     ]);
+    // The title is with the general settings, the description with the tags.
+    let about =
+        &all[all.find(r#"id="lapp-group-about""#).unwrap()..all.find(r#"id="lapp-group-permissions""#).unwrap()];
+    assert!(
+        about.contains(r#"id="lapp-description""#) && about.contains(r#"id="lapp-tags""#),
+        "{about}"
+    );
+    assert!(
+        !about.contains(r#"id="lapp-title""#) && !about.contains(r#"id="lapp-general""#),
+        "{about}"
+    );
 
     // Without a backend what the manifest asks for is still there, told as not in effect; what
     // only a backend has — the requests it takes, its data directory, its deadline — is not.
@@ -357,6 +382,7 @@ fn groups_are_those_the_lapp_has_something_to_decide_in() {
     let all = html(settings::sections(&front_only, &[]));
     assert_eq!(headings(&all), [
         "General",
+        "Description and tags",
         "Permissions",
         "Network",
         "Requests between lapps",
@@ -383,15 +409,26 @@ fn groups_are_those_the_lapp_has_something_to_decide_in() {
     // A lapp that asks for nothing and has nothing but a page: no permissions, network or requests.
     let mut plain = lapp_of("plain", "[application]\ntitle = \"Plain\"\n");
     plain.has_backend = false;
-    assert_eq!(headings(&html(settings::sections(&plain, &[]))), ["General", "Data"]);
+    assert_eq!(headings(&html(settings::sections(&plain, &[]))), [
+        "General",
+        "Description and tags",
+        "Data"
+    ]);
     plain.has_frontend = false;
-    assert_eq!(headings(&html(settings::sections(&plain, &[]))), ["General"]);
+    assert_eq!(headings(&html(settings::sections(&plain, &[]))), [
+        "General",
+        "Description and tags"
+    ]);
 }
 
 #[test]
 fn title_and_description_are_fields_that_tell_the_manifest_from_the_user() {
     let mut lapp = lapp_of("full", FULL_MANIFEST);
-    let texts = |lapp: &LappInfo| html(settings::section(lapp, &[], Section::Texts, false));
+    let texts = |lapp: &LappInfo| {
+        [Section::Title, Section::Description]
+            .map(|section| html(settings::section(lapp, &[], section, false)))
+            .concat()
+    };
 
     // Not set: empty fields with the values of the manifest as placeholders, nothing to give back.
     let unset = texts(&lapp);
@@ -907,4 +944,19 @@ fn data_directory_change_is_asked_with_the_version_reset_offered() {
         "{back}"
     );
     assert_eq!(controls(&back)[0].get("default").map(String::as_str), Some("true"));
+}
+
+/// Whatever leads to a page tells the window its path: the actions of the page say where they come
+/// from by it, and what they bring out of band is of that page.
+#[test]
+fn every_way_to_the_page_of_a_lapp_changes_the_path_of_the_window() {
+    let row = html(lapps::row(&lapp("echo")));
+    let ways: Vec<&str> = row
+        .split('<')
+        .filter(|tag| tag.contains(r#"hx-get="/lapps/echo""#))
+        .collect();
+    assert_eq!(ways.len(), 3, "{row}");
+    for way in ways {
+        assert!(way.contains("data-nav"), "{way}");
+    }
 }
