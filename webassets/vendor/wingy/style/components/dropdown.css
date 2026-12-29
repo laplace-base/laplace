@@ -247,15 +247,26 @@
  * the level below. */
 .dropdown-item > .check {
   display: flex;
+  flex: 0 0 auto;
   align-items: center;
+  justify-content: center;
   visibility: hidden;
-  margin-inline-start: -1.5em;
+  /* The box of `wa-icon`, which the glyph is narrower than. The start margin
+   * cancels this width and the end margin, so that checked and unchecked
+   * items line up. */
+  width: 1.25em;
+  margin-inline-start: -1.75em;
   margin-inline-end: 0.5em;
   font-size: var(--wa-font-size-smaller);
 }
 
 .dropdown-item.checked > .check {
   visibility: visible;
+}
+
+/* The link only exists to be clicked by the client */
+.dropdown-item > .dropdown-item-link {
+  display: none;
 }
 
 /* Icon, label and details */

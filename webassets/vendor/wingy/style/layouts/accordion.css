@@ -58,6 +58,10 @@
   border-top: none;
 }
 
+.accordion.filled-outlined > .accordion-item:not(:first-child) {
+  border-top-color: var(--wa-color-neutral-border-quiet);
+}
+
 .accordion-item.disabled {
   opacity: 0.5;
   cursor: not-allowed;
@@ -68,11 +72,8 @@
   font: inherit;
 }
 
-/* The trigger is a structural button: `all: unset` isolates it from the
- * native button styles of `native.css`, layered below these rules. */
+/* The trigger is a structural button (`utils/unstyled_button.css`) */
 .accordion-item-trigger {
-  all: unset;
-  box-sizing: border-box;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -82,12 +83,6 @@
   cursor: pointer;
   text-align: start;
   color: var(--wa-color-text-normal);
-  font: inherit;
-  font-weight: var(--wa-font-weight-semibold);
-
-  &:focus {
-    outline: none;
-  }
 
   &:focus-visible {
     outline: var(--wa-focus-ring);
@@ -151,7 +146,6 @@
 
 .accordion-item-panel {
   overflow: hidden;
-  color: var(--wa-color-text-quiet);
 }
 
 .accordion-item.expanded > .accordion-item-panel:not(.animating) {
@@ -160,7 +154,7 @@
 
 .accordion-item-content {
   display: block;
-  padding: 0 var(--spacing) var(--spacing);
+  padding: var(--spacing);
 }
 
 @media (prefers-reduced-motion: reduce) {

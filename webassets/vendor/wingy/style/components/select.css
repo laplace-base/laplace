@@ -6,29 +6,6 @@
   flex-direction: column;
 }
 
-.select .label {
-  display: inline-flex;
-  color: var(--wa-form-control-label-color);
-  font-weight: var(--wa-form-control-label-font-weight);
-  line-height: var(--wa-form-control-label-line-height);
-  margin-block-end: 0.5em;
-}
-
-.select.required .label::after {
-  content: var(--wa-form-control-required-content, '*');
-  margin-inline-start: var(--wa-form-control-required-content-offset, 0.125em);
-  color: var(--wa-form-control-required-content-color, var(--wa-color-danger-on-quiet));
-}
-
-.select .hint {
-  display: block;
-  color: var(--wa-form-control-hint-color);
-  font-weight: var(--wa-form-control-hint-font-weight);
-  line-height: var(--wa-form-control-hint-line-height);
-  margin-block-start: 0.5em;
-  font-size: var(--wa-font-size-smaller);
-}
-
 /* The popup anchor: the listbox is positioned relative to this wrapper */
 .select .select-popup {
   flex: 1 1 auto;
@@ -120,6 +97,8 @@
   background: none;
   line-height: var(--wa-form-control-value-line-height);
   color: var(--wa-form-control-value-color);
+  /* The input is readonly, so Chrome would otherwise draw a text caret while it has focus. */
+  caret-color: transparent;
   cursor: inherit;
   overflow: hidden;
   padding: 0;
@@ -148,6 +127,11 @@
 
 .select .tags .tag {
   cursor: pointer;
+}
+
+/* Nested inside the box, so a step down from the box's radius */
+.select .tags .tag:not(.pill) {
+  border-radius: var(--wa-border-radius-s);
 }
 
 .select.disabled .tags,
@@ -204,22 +188,12 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  /* The native button styles give every button the full form control height,
-   * which would stretch the combobox; size the button to its 1em icon. */
+  /* Sized to its 1em icon: a taller button would stretch the combobox */
   width: 1em;
   height: 1em;
-  font-size: inherit;
   color: var(--wa-color-neutral-on-quiet);
-  border: none;
-  background: none;
-  padding: 0;
   transition: color var(--wa-transition-normal);
-  cursor: pointer;
   margin-inline-start: var(--wa-form-control-padding-inline);
-}
-
-.select .clear-button:focus {
-  outline: none;
 }
 
 @media (hover: hover) {

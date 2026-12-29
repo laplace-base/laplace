@@ -10,8 +10,8 @@
   --spacing: var(--wa-space-m);
   --show-duration: var(--wa-transition-normal);
   --hide-duration: var(--wa-transition-normal);
-  /* Not inherited from an enclosing accordion: the details animates linearly, as in Web Awesome */
-  --easing: linear;
+  /* Set here rather than inherited, so a details nested in an accordion keeps its own */
+  --easing: var(--wa-transition-easing);
 
   display: block;
   margin: 0;
@@ -31,6 +31,14 @@
       list-style: none;
     }
   }
+}
+
+/* `native.css` pads the content box of an open `<details>`. Here the spacing
+ * belongs to `.details-content`, inside the animated body: a padding outside
+ * of it wouldn't collapse with the body and would drop at once when the
+ * `open` attribute goes at the end of the animation. */
+.details::details-content {
+  padding: 0;
 }
 
 /* Appearance modifiers */

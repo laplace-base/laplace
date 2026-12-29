@@ -1,0 +1,28 @@
+/* A structural button of a component — the clear button of a select, the
+ * remove button of a tag, the trigger of an accordion item — is a `<button>`
+ * for what it does, not for how it looks. In Web Awesome such buttons live in
+ * a shadow root; here they are in the light DOM, where `common/native.css`
+ * styles every `<button>` as a button: its height, padding, border, fill,
+ * the fill and the transform on hover and on press, the transitions.
+ *
+ * `all: unset` drops all of it at once, in every state: `native.css` and the
+ * themes are in cascade layers, which any rule outside of a layer overrides
+ * whatever its selector. `:where()` keeps this one without specificity, so
+ * the rule of the component that owns the button always wins, wherever the
+ * two stylesheets are in the order of the imports. */
+:where(.unstyled-button) {
+  all: unset;
+  box-sizing: border-box;
+  cursor: pointer;
+}
+
+/* The focus ring is what a button must not lose with its look. A component
+ * moves or replaces it where its own box asks for that. */
+:where(.unstyled-button):focus-visible {
+  outline: var(--wa-focus-ring);
+  outline-offset: var(--wa-focus-ring-offset);
+}
+
+:where(.unstyled-button):disabled {
+  cursor: not-allowed;
+}

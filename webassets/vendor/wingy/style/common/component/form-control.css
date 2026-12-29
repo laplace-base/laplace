@@ -1,16 +1,16 @@
-.form-control {
-  display: flex;
-  flex-direction: column;
-}
-
-/* Treat wrapped labels, inputs, and hints as direct children of the host element */
-[part~='form-control'] {
-  display: contents;
-}
+/* The parts every form control shares: the label above the control, the mark
+ * of a required one, and the hint below. A port of `form-control.styles.ts`.
+ *
+ * In Web Awesome these are the styles of the shadow root of each control;
+ * here a control carries the `form-control` class next to its own, and the
+ * parts are its direct children — so the label of a checkbox inside a group
+ * is not taken for the label of the group.
+ *
+ * A control whose label or hint sits elsewhere (the label of a `Checkbox` in
+ * line with its box, the hint of a `Textarea` in its footer) styles it itself. */
 
 /* Label */
-:is([part~='form-control-label'], [part~='label']):has(*:not(:empty)),
-:is([part~='form-control-label'], [part~='label']).has-label {
+.form-control > .label {
   display: inline-flex;
   color: var(--wa-form-control-label-color);
   font-weight: var(--wa-form-control-label-font-weight);
@@ -18,22 +18,18 @@
   margin-block-end: 0.5em;
 }
 
-.form-control[required] :is([part~='form-control-label'], [part~='label'])::after {
-  content: var(--wa-form-control-required-content);
-  margin-inline-start: var(--wa-form-control-required-content-offset);
-  color: var(--wa-form-control-required-content-color);
+.form-control.required > .label::after {
+  content: var(--wa-form-control-required-content, '*');
+  margin-inline-start: var(--wa-form-control-required-content-offset, 0.125em);
+  color: var(--wa-form-control-required-content-color, var(--wa-color-danger-on-quiet));
 }
 
 /* Help text */
-[part~='hint'] {
+.form-control > .hint {
   display: block;
   color: var(--wa-form-control-hint-color);
   font-weight: var(--wa-form-control-hint-font-weight);
   line-height: var(--wa-form-control-hint-line-height);
   margin-block-start: 0.5em;
   font-size: var(--wa-font-size-smaller);
-
-  &:not(.has-slotted, .has-hint) {
-    display: none;
-  }
 }

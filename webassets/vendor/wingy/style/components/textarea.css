@@ -6,20 +6,6 @@
   flex-direction: column;
 }
 
-.textarea > .label {
-  display: inline-flex;
-  color: var(--wa-form-control-label-color);
-  font-weight: var(--wa-form-control-label-font-weight);
-  line-height: var(--wa-form-control-label-line-height);
-  margin-block-end: 0.5em;
-}
-
-.textarea.required > .label::after {
-  content: var(--wa-form-control-required-content, '*');
-  margin-inline-start: var(--wa-form-control-required-content-offset, 0.125em);
-  color: var(--wa-form-control-required-content-color, var(--wa-color-danger-on-quiet));
-}
-
 /* The box around the control. The base styles match the `outlined` appearance,
  * as in `input.css`. The grid holds the control and, in the `auto` mode, the
  * size adjuster the client adds — both share the single cell. */

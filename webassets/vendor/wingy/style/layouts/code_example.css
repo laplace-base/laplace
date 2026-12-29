@@ -239,14 +239,14 @@
 
   button {
     position: relative;
-    all: unset;
+    /* The sizes below are of the content, the padding comes on top of them */
+    box-sizing: content-box;
     flex: 1 0 auto;
     font-size: 0.875rem;
     color: var(--wa-color-text-quiet);
     border-left: var(--wa-border-style) var(--wa-panel-border-width) var(--wa-color-neutral-border-quiet);
     text-align: center;
     padding: 0.5rem;
-    cursor: pointer;
     transition:
       background-color var(--wa-transition-fast) var(--wa-transition-easing),
       color var(--wa-transition-fast) var(--wa-transition-easing);

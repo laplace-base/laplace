@@ -1,8 +1,11 @@
-.wa-visually-hidden:not(:focus-within),
-.wa-visually-hidden-force,
-.wa-visually-hidden-hint::part(hint),
-.wa-visually-hidden-label::part(label),
-.wa-visually-hidden-label::part(form-control-label) {
+/* The `wa-visually-hidden-label` and `wa-visually-hidden-hint` utilities of
+ * Web Awesome: on a form control they hide its label or its hint from the
+ * eye, leaving them to assistive devices — a search field that needs no
+ * visible label, say. The plain `wa-visually-hidden` is in `utilities/`. */
+.form-control.wa-visually-hidden-label > .label,
+.form-control.wa-visually-hidden-hint > .hint {
+  top: 0px !important;
+  left: 0px !important;
   position: absolute !important;
   width: 1px !important;
   height: 1px !important;

@@ -11,5 +11,9 @@
 
 @import url('component/size.css');
 
+@import url('component/form-control.css');
+
+@import url('component/visually-hidden.css');
+
 /* Theme */
 @import url('themes/default.css');
