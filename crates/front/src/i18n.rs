@@ -5,39 +5,36 @@
 
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::sync::OnceLock;
 
 use const_format::concatcp;
+use rust_i18n::SimpleBackend;
 use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::JsFuture;
 
 /// Where the files are, in the frontend assets of the launcher.
 const LOCALES_URL: &str = "/locales";
 
-type Messages = HashMap<String, String>;
+type Messages = HashMap<Cow<'static, str>, Cow<'static, str>>;
+
+static LOCALES: OnceLock<SimpleBackend> = OnceLock::new();
 
 /// The loaded languages for `t!`, ahead of the built-in ones. The strings are handed out as copies:
 /// a reference cannot outlive the lock.
 #[derive(Default)]
-pub struct LoadedLocales(HashMap<String, Messages>);
+pub struct LoadedLocales;
 
 impl rust_i18n::Backend for LoadedLocales {
     fn available_locales(&self) -> Vec<Cow<'_, str>> {
-        self.0.keys().map(|key| Cow::Borrowed(key.as_str())).collect()
+        LOCALES.get().map(|it| it.available_locales()).unwrap_or_default()
     }
 
     fn translate(&self, locale: &str, key: &str) -> Option<Cow<'_, str>> {
-        self.0.get(locale)?.get(key).map(|val| Cow::Borrowed(val.as_str()))
+        LOCALES.get()?.translate(locale, key)
     }
 
     fn messages_for_locale(&self, locale: &str) -> Option<Vec<(Cow<'_, str>, Cow<'_, str>)>> {
-        let messages = self.0.get(locale)?;
-
-        Some(
-            messages
-                .iter()
-                .map(|(key, text)| (Cow::Borrowed(key.as_str()), Cow::Borrowed(text.as_str())))
-                .collect(),
-        )
+        LOCALES.get()?.messages_for_locale(locale)
     }
 }
 
@@ -52,7 +49,7 @@ pub fn parse(content: &str) -> Result<Messages, String> {
             };
             match value {
                 toml::Value::String(text) => {
-                    messages.insert(key, text.clone());
+                    messages.insert(key.into(), text.clone().into());
                 },
                 toml::Value::Table(table) => flatten(table, &key, messages),
                 _ => {},
@@ -67,7 +64,7 @@ pub fn parse(content: &str) -> Result<Messages, String> {
 }
 
 /// Loads every language of the index; one that fails is left out, with a warning.
-pub async fn load() -> Result<LoadedLocales, String> {
+pub async fn load() -> Result<(), String> {
     let index = fetch_text(concatcp!(LOCALES_URL, "/index.toml"))
         .await
         .map_err(|err| format!("No languages besides English: {err}"))?;
@@ -84,17 +81,19 @@ pub async fn load() -> Result<LoadedLocales, String> {
         })
         .ok_or_else(|| "Empty language list".to_string())?;
 
-    let mut locales = LoadedLocales::default();
+    let mut backend = SimpleBackend::new();
     for lang in langs {
         let messages = fetch_text(&format!("{LOCALES_URL}/{lang}.toml"))
             .await
             .and_then(|content| parse(&content))
             .map_err(|err| format!("The language '{lang}' is left out: {err}"))?;
 
-        locales.0.insert(lang, messages);
+        backend.add_translations(lang.into(), messages);
     }
 
-    Ok(locales)
+    LOCALES
+        .set(backend)
+        .map_err(|_| "The locales backend already loaded".into())
 }
 
 async fn fetch_text(url: &str) -> Result<String, String> {

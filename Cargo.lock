@@ -4126,7 +4126,8 @@ dependencies = [
 [[package]]
 name = "rust-i18n"
 version = "4.2.4"
-source = "git+https://github.com/XX/rust-i18n.git?branch=runtime_backend#b9c782835a8b6c24b603dfb11507d71b5b818290"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8502e73e6461c738659455c5d2cf95bc132760a6f203c717e66ee72b78906d7f"
 dependencies = [
  "globwalk",
  "regex",
@@ -4138,7 +4139,8 @@ dependencies = [
 [[package]]
 name = "rust-i18n-macro"
 version = "4.2.4"
-source = "git+https://github.com/XX/rust-i18n.git?branch=runtime_backend#b9c782835a8b6c24b603dfb11507d71b5b818290"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d54a28dd9d46108d56b9f0c85b220908844233e561c03087890325104f90f2c6"
 dependencies = [
  "glob",
  "proc-macro2",
@@ -4152,7 +4154,8 @@ dependencies = [
 [[package]]
 name = "rust-i18n-support"
 version = "4.2.4"
-source = "git+https://github.com/XX/rust-i18n.git?branch=runtime_backend#b9c782835a8b6c24b603dfb11507d71b5b818290"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e806c2a9701cbd6043992cd935c30cb1fdb128fa15e7b506f3b46f97045737c0"
 dependencies = [
  "arc-swap",
  "base62",

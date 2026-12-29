@@ -64,7 +64,7 @@ papaya = "0.2"
 percent-encoding = "2.3"
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 rusqlite = { version = "0.43", default-features = false, features = ["bundled", "hooks"] }
-rust-i18n = { git = "https://github.com/XX/rust-i18n.git", branch = "runtime_backend"}
+rust-i18n = "4.2"
 semver = "1.0"
 serde = { version = "1.0", features = ["derive"] }
 serde-wasm-bindgen = "0.6"

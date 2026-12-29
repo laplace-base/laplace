@@ -38,6 +38,7 @@ use wingy_hypertext_web::layout::dialog::{init_dialogs, listen_dialogs};
 use wingy_hypertext_web::layout::drawer::{init_drawers, listen_drawers};
 use wingy_hypertext_web::{init_page_element, listen_click_actions};
 
+use crate::i18n::LoadedLocales;
 use crate::nav::{PAGE_SELECTOR, Page};
 use crate::notifications::Kind;
 use crate::reply::Reply;
@@ -80,16 +81,14 @@ const LOCATION: &str = "_location";
 
 // The strings of the launcher: English built in, `crates/front/locales/en.toml`, and the other
 // languages loaded at run time (`i18n`).
-rust_i18n::i18n!("locales", fallback = "en");
+rust_i18n::i18n!("locales", fallback = "en", backend = LoadedLocales);
 
 /// Loads the languages of the launcher and takes that of the platform, if the launcher has it: before
 /// the first render, which is otherwise in the fallback English.
 #[wasm_bindgen]
 pub async fn load_lang() {
-    if let Ok(locales) = i18n::load().await.inspect_err(|err| log::warn!("{err}")) {
-        rust_i18n::set_backend!(locales)
-            .inspect_err(|_| log::warn!("Failed to set locales backend."))
-            .ok();
+    if let Err(err) = i18n::load().await {
+        log::warn!("{err}");
     }
     if let Some(lang) = api::get_lang().await.as_string() {
         use_lang(&lang);
