@@ -28,9 +28,9 @@ enum Command {
         name: String,
         #[arg(long)]
         base: Option<PathBuf>,
-        #[arg(long, default_value = "lapps/back")]
+        #[arg(long, default_value = "back")]
         back_root: PathBuf,
-        #[arg(long, default_value = "lapps/front")]
+        #[arg(long, default_value = "front")]
         front_root: PathBuf,
         #[arg(long, default_value = "target/lar")]
         out: PathBuf,

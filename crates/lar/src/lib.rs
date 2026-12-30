@@ -446,6 +446,7 @@ pub fn read_key(path: &Path) -> LarResult<SigningKey> {
 #[cfg(test)]
 mod tests {
     use std::io::Cursor;
+    use std::{env, process};
 
     use super::*;
 
@@ -482,7 +483,7 @@ mod tests {
         assert_eq!(read.files, lar().files);
         assert_eq!(read.verify().unwrap(), None);
 
-        let dir = std::env::temp_dir().join(format!("laplace-lar-{}", std::process::id()));
+        let dir = env::temp_dir().join(format!("laplace-lar-{}", process::id()));
         fs::remove_dir_all(&dir).ok();
         read.unpack(&dir.join("back"), &dir.join("front")).unwrap();
         assert_eq!(fs::read(dir.join("back/back.wasm")).unwrap(), b"\0asm");
@@ -493,7 +494,7 @@ mod tests {
         // Hidden files and symlinks are left out, with warnings; so is told an unknown back file.
         fs::write(dir.join("front/.DS_Store"), b"x").unwrap();
         #[cfg(unix)]
-        std::os::unix::fs::symlink("/etc/passwd", dir.join("front/link")).unwrap();
+        std::os::unix::fs::symlink("/etc/os-release", dir.join("front/link")).unwrap();
         let mut warnings = Vec::new();
         let packed = Lar::from_dirs(&dir.join("back"), Some(&dir.join("front")), &mut |warning| {
             warnings.push(warning)
@@ -545,7 +546,7 @@ mod tests {
         let manifest: (&str, &[u8]) = (MANIFEST, b"");
         for path in [
             "front/../escape",
-            "/etc/passwd",
+            "/etc/os-release",
             "../escape",
             "back/../escape",
             "manifest.toml",
@@ -598,7 +599,7 @@ mod tests {
 
     #[test]
     fn key_file_is_private_and_not_replaced() {
-        let path = std::env::temp_dir().join(format!("laplace-lar-key-{}", std::process::id()));
+        let path = env::temp_dir().join(format!("laplace-lar-key-{}", process::id()));
         fs::remove_file(&path).ok();
         let key = generate_key();
 
@@ -619,8 +620,12 @@ mod tests {
         let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
         zip.start_file(MANIFEST, zip::write::SimpleFileOptions::default())
             .unwrap();
-        zip.add_symlink("front/link", "/etc/passwd", zip::write::SimpleFileOptions::default())
-            .unwrap();
+        zip.add_symlink(
+            "front/link",
+            "/etc/os-release",
+            zip::write::SimpleFileOptions::default(),
+        )
+        .unwrap();
         let bytes = zip.finish().unwrap().into_inner();
         assert!(matches!(
             Lar::read(Cursor::new(bytes), Limits::default()),
