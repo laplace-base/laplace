@@ -1,4 +1,4 @@
-include = ["**/Cargo.toml", "**/Makefile.toml", ".taplo.toml"]
+include = ["**/Cargo.toml", ".taplo.toml"]
 
 [formatting]
 # Formatter options: https://taplo.tamasfe.dev/configuration/formatter-options.html

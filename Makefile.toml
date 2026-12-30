@@ -253,12 +253,12 @@ dependencies = ["choose-profile"]
 [tasks.choose-profile-android]
 dependencies = ["choose-profile"]
 
-[tasks.choose-profile-android.env]
-ANDROID_SIGN = true
-APK_OUT_DIR = "${ANDROID_PROJECT_DIR}/app/build/outputs/apk/universal/${PROFILE_BUILD_DIR}"
+    [tasks.choose-profile-android.env]
+    ANDROID_SIGN = true
+    APK_OUT_DIR = "${ANDROID_PROJECT_DIR}/app/build/outputs/apk/universal/${PROFILE_BUILD_DIR}"
 
-    [tasks.choose-profile-android.env.debug]
-    ANDROID_SIGN = false
+        [tasks.choose-profile-android.env.debug]
+        ANDROID_SIGN = false
 
 [tasks.android-icons]
 description = "Copy the launcher icons of crates/app/icons/android into the Android project: once, and again after `cargo tauri android init`, which puts the Tauri ones back"

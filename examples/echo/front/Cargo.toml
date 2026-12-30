@@ -11,10 +11,10 @@ description = "The Echo lapp example"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-js-sys = { workspace = true }
 console_log = { workspace = true }
 hypertext = { workspace = true }
 iconic = { workspace = true }
+js-sys = { workspace = true }
 laplace-front-api = { workspace = true }
 log = { workspace = true }
 wasm-bindgen = { workspace = true }
