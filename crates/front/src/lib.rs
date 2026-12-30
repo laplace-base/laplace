@@ -30,7 +30,7 @@ use wingy_hypertext_web::component::color_scheme_selector::{
 use wingy_hypertext_web::component::dropdown::{init_dropdowns, listen_dropdowns};
 use wingy_hypertext_web::component::file_input::{init_file_inputs, listen_file_inputs};
 use wingy_hypertext_web::component::select::{init_selects, listen_selects};
-use wingy_hypertext_web::component::tag::listen_remove_tags;
+use wingy_hypertext_web::component::tag_input::{init_tag_inputs, listen_tag_inputs};
 use wingy_hypertext_web::component::textarea::{init_textareas, listen_textareas};
 use wingy_hypertext_web::helper::popup::{init_popups, listen_popups};
 use wingy_hypertext_web::layout::details::{init_details, listen_details};
@@ -122,7 +122,7 @@ pub fn init() {
     listen_file_inputs();
     listen_selects();
     listen_textareas();
-    listen_remove_tags();
+    listen_tag_inputs();
     reinit();
 }
 
@@ -138,6 +138,7 @@ pub fn reinit() {
     init_file_inputs();
     init_selects();
     init_textareas();
+    init_tag_inputs();
     init_color_scheme_selectors();
 }
 

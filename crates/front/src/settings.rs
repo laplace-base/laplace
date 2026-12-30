@@ -4,9 +4,9 @@
 //! ones and the permissions are open from the start.
 //!
 //! Every control posts to `/lapps/<name>/update`: a switch or a checkbox on `change`, a text field
-//! by the button of its form. The `hx-vals` of the control say what changes and carry what the
-//! change is made of — the entry, the rule, the list as it is — and the `value` of a switch or a
-//! checkbox is in the request only when it is checked. The answer renders anew only the sections
+//! by the button of its form, the field of the tags when a tag is added or removed. The `hx-vals` of the control say
+//! what changes and carry what the change is made of — the entry, the rule, the list as it is — and the `value` of a
+//! switch or a checkbox is in the request only when it is checked. The answer renders anew only the sections
 //! the change is seen in ([`Section::of`]), so the page does not move under the user and a text
 //! that is not saved yet stays in its field.
 //!
@@ -17,6 +17,7 @@
 
 use std::collections::HashMap;
 
+use const_format::concatcp;
 use hypertext::prelude::{GlobalAttributes, HtmxAttributes, hypertext_elements};
 use hypertext::{Raw, Renderable, RenderableExt, rsx};
 use laplace_settings::lapp::access::{BackPermission, FrontPermission, Permission};
@@ -32,7 +33,7 @@ use serde_json::json;
 use wingy_hypertext::appearance::Appearance::*;
 use wingy_hypertext::attributes::CommonAttributeSetters;
 use wingy_hypertext::attrs;
-use wingy_hypertext::class::{CHECKBOX_GROUP_ITEMS, HINT, LABEL, SIZE_SMALL};
+use wingy_hypertext::class::{CHECKBOX_GROUP_ITEMS, HINT, LABEL, SIZE_SMALL, TAG_INPUT_VALUES};
 use wingy_hypertext::component::badge::Badge;
 use wingy_hypertext::component::button::Button;
 use wingy_hypertext::component::checkbox::Checkbox;
@@ -40,11 +41,12 @@ use wingy_hypertext::component::checkbox_group::CheckboxGroup;
 use wingy_hypertext::component::input::{Input, InputType};
 use wingy_hypertext::component::select::{Select, SelectOption};
 use wingy_hypertext::component::switch::Switch;
-use wingy_hypertext::component::tag::Tag;
+use wingy_hypertext::component::tag_input::TagInput;
 use wingy_hypertext::component::textarea::{Textarea, TextareaParamBuilder};
 use wingy_hypertext::htmx::HtmxSetters;
 use wingy_hypertext::layout::details::{Details, DetailsBody, DetailsHeader};
 use wingy_hypertext::variant::Variant::*;
+use wingy_hypertext_web::util::event;
 
 use crate::{CLUSTER_GAP_S, CLUSTER_GAP_XS, STACK_GAP_M, STACK_GAP_S, STACK_GAP_XS, data_dir, lapps};
 
@@ -64,6 +66,14 @@ macro_rules! control {
 }
 pub(crate) use control;
 
+/// The name the field of the tags submits each of them under. A name that ends with `[]` is a
+/// list: `main.js` hands all its values over as one, a JSON array.
+const TAGS_PARAM: &str = "tags[]";
+
+/// What the request of the field of the tags includes: the element with the hidden inputs of the
+/// tags, that is all of them.
+const TAGS_INCLUDE: &str = concatcp!("find .", TAG_INPUT_VALUES);
+
 /// A part of the settings that is rendered anew as a whole when a setting it shows changes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Section {
@@ -73,6 +83,9 @@ pub enum Section {
     Title,
     Description,
     Tags,
+    /// What is said under the field of the tags, apart from the field: a change of the tags must
+    /// not take the field away from under the user who goes on typing.
+    TagsNote,
     Permissions(LappSide),
     Hosts(LappSide),
     /// The rules of the requests between lapps, outgoing and incoming.
@@ -147,7 +160,8 @@ impl Section {
             "enabled" | "autoload" => vec![Self::General],
             "title" => vec![Self::Title],
             "description" => vec![Self::Description],
-            "tag_add" | "tag_remove" | "tags_default" => vec![Self::Tags],
+            "tags" => vec![Self::TagsNote],
+            "tags_default" => vec![Self::Tags],
             "clean_web_data" => vec![Self::WebData],
             "permission" => side()
                 .map(|side| vec![Self::Permissions(side), Self::Hosts(side), Self::Requests])
@@ -161,12 +175,21 @@ impl Section {
         }
     }
 
+    /// The sections that show the change `params` after it has failed, as they are: the field of
+    /// the tags too, which has the tags that are not saved.
+    pub fn of_failed(params: &HashMap<String, String>) -> Vec<Self> {
+        match params.get("field").map(String::as_str) {
+            Some("tags") => vec![Self::Tags],
+            _ => Self::of(params),
+        }
+    }
+
     /// Whether the change `params` is seen in the head of the page too: what the lapp is called
     /// and described as.
     pub fn changes_about(params: &HashMap<String, String>) -> bool {
         matches!(
             params.get("field").map(String::as_str),
-            Some("title" | "description" | "tag_add" | "tag_remove" | "tags_default")
+            Some("title" | "description" | "tags" | "tags_default")
         )
     }
 
@@ -181,6 +204,7 @@ impl Section {
             Self::Title => "lapp-title",
             Self::Description => "lapp-description",
             Self::Tags => "lapp-tags",
+            Self::TagsNote => "lapp-tags-note",
             Self::Permissions(LappSide::Front) => "lapp-front-permissions",
             Self::Permissions(LappSide::Back) => "lapp-back-permissions",
             Self::Hosts(LappSide::Front) => "lapp-front-hosts",
@@ -228,20 +252,12 @@ pub fn query(name: &str, params: &HashMap<String, String>) -> Result<UpdateQuery
         // An empty text is the one of the manifest.
         "title" => query.title(param("text")),
         "description" => query.description(param("text")),
-        "tag_add" => {
-            let mut tags: Vec<String> = parsed(params, "tags")?;
-            let tag = param("tag").trim();
-            if tag.is_empty() {
-                return Err(t!("settings.no_tag").into_owned());
-            }
-            tags.push(tag.to_owned());
-            query.tags(Some(tags))
-        },
-        "tag_remove" => {
-            let mut tags: Vec<String> = parsed(params, "tags")?;
-            tags.retain(|tag| tag != param("tag"));
-            query.tags(Some(tags))
-        },
+        // The tags of the field, all of them; none of them is the empty list.
+        "tags" => query.tags(Some(if params.contains_key(TAGS_PARAM) {
+            parsed(params, TAGS_PARAM)?
+        } else {
+            Vec::new()
+        })),
         "tags_default" => query.tags(None),
         // Empty is no deadline, as zero is.
         "call_timeout" => match param("timeout").trim() {
@@ -560,6 +576,7 @@ fn content(lapp: &LappInfo, lapps: &[LappInfo], section: Section) -> String {
         Section::Title => text_field(lapp, TextField::Title).render(),
         Section::Description => text_field(lapp, TextField::Description).render(),
         Section::Tags => tags(lapp).render(),
+        Section::TagsNote => tags_note(lapp).render(),
         Section::Permissions(side) => permissions(lapp, side).render(),
         Section::Hosts(side) => hosts(lapp, side).render(),
         Section::Requests => requests(lapp, lapps).render(),
@@ -699,23 +716,51 @@ fn text_field(lapp: &LappInfo, field: TextField) -> impl Renderable + '_ {
     }
 }
 
-/// The tags in effect, each removable, a field for a new one and the way back to the tags of the
+/// The tags in effect in a field that adds and removes them, and the way back to the tags of the
 /// manifest. Any change makes the list the one of the user.
 fn tags(lapp: &LappInfo) -> impl Renderable + '_ {
     let path = update_path(lapp);
     let tags = lapp.tags();
+    // A tag with a comma in it would be split by the comma.
+    let delimiter = if tags.iter().any(|tag| tag.contains(',')) {
+        "\n"
+    } else {
+        ","
+    };
+    let value = tags.join(delimiter);
+
+    rsx! {
+        <div class=STACK_GAP_XS>
+            <TagInput
+                class=SIZE_SMALL
+                pill=true
+                name=TAGS_PARAM
+                value=(value.as_str())
+                delimiter=(delimiter)
+                label=(t!("settings.tags"))
+                placeholder=(t!("settings.tag_placeholder"))
+                remove_label=(t!("settings.tag_remove"))
+                tag_help=(t!("settings.tag_help"))
+                attrs=(attrs!(
+                    "hx-post" = &path,
+                    // After the field has changed its tags, and only then: a `change` comes from
+                    // its text box too.
+                    "hx-trigger" = &concatcp!(event::ADD_TAGS, ", ", event::REMOVE_TAG),
+                    "hx-vals" = &r#"{"field":"tags"}"#,
+                    // Every hidden input of the tags: `find input` would be the first input only.
+                    "hx-include" = &TAGS_INCLUDE,
+                    "hx-swap" = &"none"
+                ))
+            />
+            (section(lapp, &[], Section::TagsNote, false))
+        </div>
+    }
+}
+
+/// Whose the tags are, and the way back to those of the manifest.
+fn tags_note(lapp: &LappInfo) -> impl Renderable + '_ {
+    let path = update_path(lapp);
     let own = lapp.user_settings.application.tags.is_some();
-    let listed = as_json(tags);
-    let rows: Vec<(&str, String)> = tags
-        .iter()
-        .map(|tag| {
-            (
-                tag.as_str(),
-                json!({ "field": "tag_remove", "tags": listed, "tag": tag }).to_string(),
-            )
-        })
-        .collect();
-    let add_vals = json!({ "field": "tag_add", "tags": listed }).to_string();
     let hint = if own {
         t!("settings.tags_own")
     } else {
@@ -723,43 +768,13 @@ fn tags(lapp: &LappInfo) -> impl Renderable + '_ {
     };
 
     rsx! {
-        <div class=STACK_GAP_S>
-            <span class=LABEL>(t!("settings.tags"))</span>
-            <div class=CLUSTER_GAP_XS>
-                @for (tag, vals) in &rows {
-                    <Tag
-                        pill=true
-                        with_remove=true
-                        attrs=(attrs!(
-                            "hx-post" = &path,
-                            "hx-trigger" = &"wg-remove",
-                            "hx-vals" = vals,
-                            "hx-swap" = &"none"
-                        ))
-                    >
-                        (tag)
-                    </Tag>
-                }
-                @if rows.is_empty() {
-                    <span class="lapp-settings-label">(t!("settings.no_tags"))</span>
-                }
-            </div>
-            <form class=STACK_GAP_XS hx-post=(path.as_str()) hx-vals=(add_vals.as_str()) hx-swap="none">
-                <div class=CLUSTER_GAP_XS style="align-items: flex-start">
-                    <Input
-                        class=SIZE_SMALL
-                        name="tag"
-                        placeholder=(t!("settings.tag_placeholder"))
-                        hint=(hint.as_ref())
-                    />
-                    <Button class=SIZE_SMALL appearance=Filled>(t!("settings.add"))</Button>
+        <div class=STACK_GAP_XS>
+            (note(hint.as_ref()))
+            @if own {
+                <div class=CLUSTER_GAP_XS>
+                    (action(path.as_str(), r#"{"field":"tags_default"}"#, t!("settings.to_manifest").into_owned(), false))
                 </div>
-                @if own {
-                    <div class=CLUSTER_GAP_XS>
-                        (action(path.as_str(), r#"{"field":"tags_default"}"#, t!("settings.to_manifest").into_owned(), false))
-                    </div>
-                }
-            </form>
+            }
         </div>
     }
 }

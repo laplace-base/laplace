@@ -143,6 +143,7 @@ async fn update(name: &str, params: &HashMap<String, String>, current: &Page<'_>
     };
 
     reply.forget_stopping(name);
+    let failed = updated.is_err();
     let lapp = match updated {
         Ok(lapp) => {
             // The change needs the backend stopped, and it is busy with a call.
@@ -160,7 +161,11 @@ async fn update(name: &str, params: &HashMap<String, String>, current: &Page<'_>
     if let Some(lapp) = &lapp
         && *current == Page::lapp(name)
     {
-        let sections = settings::Section::of(params);
+        let sections = if failed {
+            settings::Section::of_failed(params)
+        } else {
+            settings::Section::of(params)
+        };
         // What is said about the other lapps needs them.
         let lapps = if sections.iter().any(|section| section.needs_lapps()) {
             fetch(None).await

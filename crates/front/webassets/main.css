@@ -261,7 +261,8 @@ button.tile-open:focus-visible {
   min-inline-size: 0;
 }
 
-.lapp-settings-section form {
+.lapp-settings-section form,
+.lapp-settings-section .tag-input {
   max-inline-size: 36rem;
 }
 

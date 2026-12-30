@@ -239,7 +239,9 @@ fn settings_change_renders_its_section_only() {
         (&[("field", "autoload")], vec![Section::General]),
         (&[("field", "title")], vec![Section::Title]),
         (&[("field", "description")], vec![Section::Description]),
-        (&[("field", "tag_remove")], vec![Section::Tags]),
+        // The field of the tags stays under the user; only what is said under it comes anew.
+        (&[("field", "tags")], vec![Section::TagsNote]),
+        (&[("field", "tags_default")], vec![Section::Tags]),
         (&[("field", "clean_web_data")], vec![Section::WebData]),
         // A permission is seen where it is given and where the decisions it puts into effect are.
         (&[("field", "permission"), ("side", "back")], vec![
@@ -261,7 +263,11 @@ fn settings_change_renders_its_section_only() {
     ] {
         assert_eq!(Section::of(&params(pairs)), sections, "{pairs:?}");
     }
+    // A change of the tags that has failed: the field, with the tags as they are.
+    assert_eq!(Section::of_failed(&params(&[("field", "tags")])), vec![Section::Tags]);
+    assert_eq!(Section::of_failed(&params(&[("field", "title")])), vec![Section::Title]);
     // The title, the description and the tags are in the head of the page too.
+    assert!(Section::changes_about(&params(&[("field", "tags")])));
     assert!(Section::changes_about(&params(&[("field", "description")])));
     assert!(!Section::changes_about(&params(&[("field", "enabled")])));
 
@@ -272,6 +278,7 @@ fn settings_change_renders_its_section_only() {
         "lapp-title",
         "lapp-description",
         "lapp-tags",
+        "lapp-tags-note",
         "lapp-front-permissions",
         "lapp-back-permissions",
         "lapp-front-hosts",
@@ -491,24 +498,59 @@ fn tags_are_those_in_effect_and_any_change_makes_them_the_own_ones() {
     let tags = |lapp: &LappInfo| html(settings::section(lapp, &[], Section::Tags, false));
     let own = |tags: &[&str]| Some(tags.iter().map(|tag| tag.to_string()).collect::<Vec<_>>());
 
+    // The field has the tags in effect, each submitted under the name of the list, and asks for
+    // the change after a tag is added or removed.
     let of_manifest = tags(&lapp);
     assert!(of_manifest.contains("From the manifest") && !of_manifest.contains("Back to the manifest"));
-    assert_eq!(
-        settings::query("full", &control(&of_manifest, "tag_remove", "a")).unwrap(),
-        UpdateQuery::new("full").tags(own(&["b"]))
+    assert!(
+        of_manifest.contains("tag-input")
+            && of_manifest.contains(r#"name="tags[]" value="a""#)
+            && of_manifest.contains(r#"name="tags[]" value="b""#)
+            && of_manifest.contains(r#"hx-trigger="wg-add-tags, wg-remove-tag""#)
+            // All the hidden inputs of the tags are in the request, not the first input of the field.
+            && of_manifest.contains(r#"hx-include="find .tag-input-values""#)
+            && of_manifest.contains(r#"<div class="tag-input-values""#),
+        "{of_manifest}"
     );
-    let mut add = control(&of_manifest, "tag_add", "");
-    add.insert("tag".into(), " c ".into());
+    // What comes after a change is inside of the section, apart from the field.
+    let note = html(settings::section(&lapp, &[], Section::TagsNote, true));
+    assert!(
+        note.starts_with(r#"<div id="lapp-tags-note""#)
+            && !note.contains("tag-input")
+            && of_manifest.contains(&note.replace(r#" hx-swap-oob="true""#, "")),
+        "{note}"
+    );
+
+    // The request carries all the tags of the field, as `main.js` hands a list over.
+    let mut change = control(&of_manifest, "tags", "");
+    change.insert("tags[]".into(), r#"["a","b","c"]"#.into());
     assert_eq!(
-        settings::query("full", &add).unwrap(),
+        settings::query("full", &change).unwrap(),
         UpdateQuery::new("full").tags(own(&["a", "b", "c"]))
     );
-    add.insert("tag".into(), " ".into());
-    assert!(settings::query("full", &add).is_err());
+    // No tag left in the field: the own empty list.
+    change.remove("tags[]");
+    assert_eq!(
+        settings::query("full", &change).unwrap(),
+        UpdateQuery::new("full").tags(own(&[]))
+    );
+    change.insert("tags[]".into(), "a".into());
+    assert!(settings::query("full", &change).is_err());
+
+    // A tag with a comma is not split by it.
+    lapp.user_settings.application.tags = own(&["a, b", "c"]);
+    let with_comma = tags(&lapp);
+    assert!(
+        with_comma.contains(r#"name="tags[]" value="a, b""#) && with_comma.contains(r#"name="tags[]" value="c""#),
+        "{with_comma}"
+    );
 
     lapp.user_settings.application.tags = own(&[]);
     let none = tags(&lapp);
-    assert!(none.contains("no tags") && none.contains("Your own list"), "{none}");
+    assert!(
+        !none.contains(r#"type="hidden""#) && none.contains("Your own list"),
+        "{none}"
+    );
     assert_eq!(
         settings::query("full", &control(&none, "tags_default", "")).unwrap(),
         UpdateQuery::new("full").tags(None)

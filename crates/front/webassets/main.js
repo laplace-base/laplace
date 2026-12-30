@@ -4,11 +4,18 @@ import define_client_router_ext from '/vendor/htmx/client-router.ext.js';
 await init();
 
 // The values of the form or of `hx-vals` of the element go to the router as a JSON object, with the
-// path of the window: the page the request comes from.
+// path of the window: the page the request comes from. A name that ends with `[]` is a list: all
+// its values go as one, a JSON array.
 async function router(path, event) {
-    const params = event.detail.formData
-        ? Object.fromEntries(event.detail.formData)
-        : { ...event.detail.parameters };
+    const form = event.detail.formData;
+    const params = form ? Object.fromEntries(form) : { ...event.detail.parameters };
+    if (form) {
+        for (const name of Object.keys(params)) {
+            if (name.endsWith('[]')) {
+                params[name] = JSON.stringify(form.getAll(name));
+            }
+        }
+    }
     params._location = window.location.pathname;
 
     // Going to a page: its path becomes the one of the window, so that a reload stays on the page
