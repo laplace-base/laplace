@@ -1,14 +1,14 @@
 //! `lar` — makes the signing key of an author, packs a deployed lapp into a `.lar` and checks one.
 
-use std::fs;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::{env, fs};
 
 use clap::{Parser, Subcommand};
 use laplace_lar::{Lar, LarResult, Limits, fingerprint, generate_key, read_key, write_key};
 
 /// The environment variable with the path of the signing key `pack` uses.
-const KEY_ENV: &str = "LAPLACE_LAR_KEY";
+const KEY_ENV: &str = "LAR_KEY";
 
 #[derive(Parser)]
 #[command(about = "The lapp archives of Laplace")]
@@ -23,9 +23,11 @@ enum Command {
     Keygen { path: PathBuf },
 
     /// Packs the deployed lapp `name` into `<out>/<name>-<version>.lar`, signed with the key of
-    /// `--key` or of `LAPLACE_LAR_KEY`, unsigned without one.
+    /// `--key` or of `LAR_KEY`, unsigned without one.
     Pack {
         name: String,
+        #[arg(long)]
+        base: Option<PathBuf>,
         #[arg(long, default_value = "lapps/back")]
         back_root: PathBuf,
         #[arg(long, default_value = "lapps/front")]
@@ -62,26 +64,39 @@ fn run(command: Command) -> LarResult<()> {
         },
         Command::Pack {
             name,
+            base,
             back_root,
             front_root,
             out,
             key,
         } => {
             let back_dir = back_root.join(&name);
+            let back_dir = if let Some(base) = &base {
+                base.join(back_dir)
+            } else {
+                back_dir
+            };
+
             let front_dir = front_root.join(&name);
+            let front_dir = if let Some(base) = &base {
+                base.join(front_dir)
+            } else {
+                front_dir
+            };
+
             let mut lar = Lar::from_dirs(
                 &back_dir,
                 front_dir.is_dir().then_some(front_dir.as_path()),
                 &mut |warning| eprintln!("warning: {warning}"),
             )?;
 
-            let version = std::str::from_utf8(lar.manifest())
+            let version = str::from_utf8(lar.manifest())
                 .ok()
                 .and_then(|manifest| manifest.parse::<toml::Table>().ok())
                 .and_then(|manifest| Some(manifest.get("application")?.get("version")?.as_str()?.to_owned()))
                 .filter(|version| !version.is_empty());
 
-            let key = key.or_else(|| std::env::var_os(KEY_ENV).map(PathBuf::from));
+            let key = key.or_else(|| env::var_os(KEY_ENV).map(PathBuf::from));
             match &key {
                 Some(key) => lar.sign(&read_key(key)?),
                 None => eprintln!("No signing key ({KEY_ENV}): the archive is unsigned"),

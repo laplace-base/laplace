@@ -47,7 +47,7 @@ signature.toml    подпись автора, если архив подпис�
 ```sh
 cargo make lar-keygen ~/.config/laplace/lar.key   # ключ автора, вне репозитория
 cargo make todo   # собрать лапп
-LAPLACE_LAR_KEY=~/.config/laplace/lar.key cargo make lar-pack todo
+LAR_KEY=~/.config/laplace/lar.key cargo make lar-pack todo
 cargo make lar-verify target/lar/todo-0.1.0.lar
 ```
 

@@ -225,7 +225,7 @@ dependencies = ["laplace", "examples"]
 ## ---------
 
 [tasks.lar-pack]
-description = "Pack the deployed lapp into target/lar/<name>-<version>.lar, signed with the key of LAPLACE_LAR_KEY if it is set"
+description = "Pack the deployed lapp into target/lar/<name>-<version>.lar, signed with the key of LAR_KEY if it is set"
 command = "cargo"
 toolchain = "stable"
 args = ["run", "-p", "laplace-lar", "--features", "cli", "--bin", "lar", "--profile", "${PROFILE}", "--", "pack", "${@}"]
