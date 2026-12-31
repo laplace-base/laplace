@@ -10,6 +10,6 @@ fn main() {
     let opts: cli::Opts = cli::Opts::parse();
     let settings = LaplaceSettings::new(&opts.config).expect("Settings should be configured");
 
-    laplace_app_lib::logging::init(&settings.log).expect("Logger should be initialized");
-    laplace_app_lib::run_desktop(settings);
+    laplace_lib::logging::init(&settings.log).expect("Logger should be initialized");
+    laplace_lib::run_desktop(settings);
 }

@@ -4,7 +4,7 @@ Guidance for AI agents when working in this repository.
 
 ## What this is
 
-Laplace — a local-first web-application platform. A Tauri 2 desktop shell (`laplace-app`)
+Laplace — a local-first web-application platform. A Tauri 2 desktop shell (`laplace`)
 hosts sandboxed applications called **lapps**. Each lapp has two halves:
 
 - **back** — a WASI component (a `cdylib` built for `wasm32-wasip2` by plain `cargo build`) run by
@@ -23,7 +23,7 @@ lapp's `handler.handle`. The Tauri window *label* is the lapp name — that is h
 
 | Path | Crate | Role |
 | --- | --- | --- |
-| `crates/app` | `laplace-app` | Tauri host: CLI, settings load, wasmtime lapp manager, Tauri commands, asset provider |
+| `crates/app` | `laplace` | Tauri host: CLI, settings load, wasmtime lapp manager, Tauri commands, asset provider |
 | `crates/front` | `laplace-front` | The Laplace launcher UI, compiled to wasm (`laplace-settings` without `io`). Pages are client paths (`nav.rs`, `Page`): `/` dashboard of lapp tiles (`dashboard.rs`), `/lapps` list (`lapps.rs`), `/lapps/<name>` lapp page with the user decisions (`lapp.rs`, `settings.rs`), `/notifications` (`notifications.rs`), `/settings` (`launcher.rs`), reached through a wingy `Drawer`; the path is in the window history (`data-nav` → `history.pushState` in `main.js`, not htmx history) and the host answers any launcher page path with `index.html`. Everything is an htmx request the async `route` answers with a `Reply` (`reply.rs`): actions use `hx-swap="none"` and bring what changed out of band (`lapps::refresh`, the `settings::Section`s a change is seen in on the lapp page). The lapp page sets everything the decisions file can say, in groups — wingy `Details` blocks, the general one and the permissions open from the start — of sections (`settings.rs`: general with the title, description and tags, permissions, hosts with their narrowing, requests between lapps, data, execution); a control carries what its change is made of in `hx-vals`, and `settings::query` turns the values into an `UpdateQuery`; the tags are a wingy `TagInput` that submits each under `tags[]` — `main.js` hands the values of a name ending with `[]` to `route` as one JSON array — and is not rendered anew after its own change (`Section::TagsNote`); the data directory is changed through a dialog (`data_dir.rs`: `data_dir_info`, then `update_lapp`). A decision the manifest does not ask for is shown as not in effect and can only be revoked. Whatever is told to the user goes through `Reply::notify` / `notifications::notify` — a closable Callout in `#notices` plus an entry of the log in `localStorage` (`notifications/log.rs`, pure logic over a `Storage` trait, tested on the host); do not render messages any other way. The lapp menu (`lapps::menu`) is a wingy `Dropdown` that is also the context menu of its tile or row (`data-context-menu`). Unit tests (`src/tests.rs`, `nav.rs`, `notifications/log.rs`) render markup on the host — there is no browser in CI. Strings: English built in (`crates/front/locales/en.toml`, `rust-i18n`), other languages loaded at run time from `crates/front/webassets/locales/<lang>.toml` listed in its `index.toml` — a new language needs no rebuild; `tests/locales.rs` checks every language has exactly the keys of English, the index lists every file and every `t!("…")` key exists |
 | `crates/settings` | `laplace-settings` | `Laplace.toml` (platform), lapp `manifest.toml` and user decision schemas, shared by host and front; file IO behind the `io` feature |
 | `crates/lar` | `laplace-lar` | The lapp archive `.lar` (`docs/lar.md`): reading with checks and limits, ed25519 signing and verifying, unpacking; the `lar` binary (feature `cli`, which alone needs `clap`) makes a key, packs a deployed lapp (`cargo make -e APP_NAME=<name> lar`, key from `LAR_KEY`) and verifies an archive |
@@ -44,8 +44,8 @@ Installing lapps: `crates/app/src/lapps/install.rs` (`inspect_lar`/`install_lar`
 | `docs/` | — | Architecture, domain glossary and requirements (Russian); read before design work |
 | `issues/` | — | Task files (Russian): open ones at the top level, `in_progress/`, `done/`, `deferred/`, `rejected/`. A task file is named `YY-MM-N <title>.md`, where `N` is the ordinal number of the task in that month, two digits, **not** the day of the month: the next task takes the highest `N` of the month across all the directories plus one; `26-10-01 migration plan.md` is the roadmap of porting the old Laplace (`../old/laplace`) features |
 
-`crates/app` builds both a lib (`laplace_app_lib`) and a bin; `main.rs` only parses CLI args,
-loads settings and logging, then calls `laplace_app_lib::run_desktop`.
+`crates/app` builds both a lib (`laplace_lib`) and a bin; `main.rs` only parses CLI args,
+loads settings and logging, then calls `laplace_lib::run_desktop`.
 
 ## Building and running
 
@@ -58,7 +58,7 @@ unstable options).
 cargo make all       # vendor assets + laplace front & app + all examples
 cargo make laplace   # launcher front (wasm) + Tauri app
 cargo make echo      # echo lapp: front (wasm) + back (component)
-cargo make run       # build all, then run target/release/laplace-app
+cargo make run       # build all, then run target/release/laplace
 cargo make start     # run the already-built binary
 cargo make watch     # rebuild the front on change
 cargo make lint      # nightly fmt --check + clippy -D warnings
@@ -90,7 +90,7 @@ the lapp has one: the icon the launcher shows (served to the launcher window onl
 CI (`.github/workflows/ci.yml`) runs only `cargo make lint` and `cargo make test`.
 
 Host tests live in `crates/app/tests/` and run real lapp backends through
-`laplace_app_lib::api::http::process_http` — the `handle_http` path without Tauri. They are
+`laplace_lib::api::http::process_http` — the `handle_http` path without Tauri. They are
 `#[tokio::test]`s: everything that reaches a backend is asynchronous. `tests/lapps.rs`
 builds temporary lapp roots (`Fixture`) with the manifests and user settings a test needs and the
 built echo component copied in as each lapp's backend (`Fixture::lapp_with_back` picks another one:
@@ -147,7 +147,7 @@ context, so suppress the progress output and keep only warnings, errors and test
 ```sh
 CARGO_TERM_QUIET=true cargo make lint
 CARGO_TERM_QUIET=true cargo make test
-cargo check -q --message-format=short -p laplace-app   # direct cargo: also one line per diagnostic
+cargo check -q --message-format=short -p laplace   # direct cargo: also one line per diagnostic
 ```
 
 `CARGO_TERM_QUIET` hides cargo's status lines; warnings, errors and test results still show, plus a
@@ -293,7 +293,7 @@ need its own way to unpack the bundle.
   `enabled && autoload` and lazily otherwise, `enabled` / backend / `invoke_back` checked before every
   call. The launcher is not in it: it is part of the platform, the name `laplace` is only reserved.
 - `crates/app/Tauri.toml` — Tauri config. It is **compiled into the binary** by
-  `tauri::generate_context!()`, so changing it requires a rebuild of `laplace-app`. The assets it
+  `tauri::generate_context!()`, so changing it requires a rebuild of `laplace`. The assets it
   embeds from `frontend-dist` are never used: `start` replaces them with none (`assets::NoAssets`), so
   `tauri://` serves nothing. Every window, the launcher included, is on a URI scheme of its own,
   `lapp-<name>://localhost` (`assets::lapp_url`; the launcher URL in `Tauri.toml` is the same), which
@@ -350,7 +350,7 @@ branches in the workspace `Cargo.toml`.
 - The lapp frontends are packed into the APK twice: `tauri::generate_context!` embeds
   `frontend-dist` (`lapps/front/`) into the binary even though it is never served,
   and `android-assets` ships the same files as package assets.
-- `laplace-app` does not compile while `lapps/front/` is missing — `generate_context!` requires
+- `laplace` does not compile while `lapps/front/` is missing — `generate_context!` requires
   `frontend-dist` to exist; CI creates it empty.
 - Commands are restricted by hand, not by the Tauri ACL: every platform management command lives in
   `crates/app/src/api/laplace.rs` and calls `require_launcher` first — the launcher window is the one

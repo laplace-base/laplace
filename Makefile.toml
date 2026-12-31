@@ -45,7 +45,7 @@ toolchain = "stable"
 args = ["build", "-p", "${APP_NAME}-front", "--target", "wasm32-unknown-unknown", "--profile", "${PROFILE}"]
 dependencies = ["choose-profile-web"]
 
-[tasks.clean-static]
+[tasks.clean-front-assets]
 script_runner = "@duckscript"
 script = '''
 entries = glob_array ${FRONT_OUTPUT_DIR}/${APP_NAME}/*
@@ -56,7 +56,7 @@ for entry in ${entries}
 end
 '''
 
-[tasks.copy-static]
+[tasks.deploy-front-assets]
 script_runner = "@duckscript"
 script = '''
 if eq ${APP_NAME} "laplace"
@@ -67,7 +67,7 @@ else
     glob_cp examples/${APP_NAME}/front/webassets/**/* ${FRONT_OUTPUT_DIR}/${APP_NAME}/
 end
 '''
-dependencies = ["clean-static"]
+dependencies = ["clean-front-assets"]
 
 [tasks.bindgen-front]
 command = "wasm-bindgen"
@@ -95,19 +95,19 @@ args = [
     "${TARGET_DIR}/dist/${APP_NAME}/front_bg.wasm",
 ]
 
-[tasks.clean-dist]
+[tasks.clean-front-dist]
 script_runner = "@duckscript"
 script = '''
 rm -r ${FRONT_OUTPUT_DIR}/${APP_NAME}/dist
 '''
 
-[tasks.deploy-front]
+[tasks.deploy-front-dist]
 script_runner = "@duckscript"
 script = '''
 glob_cp ${TARGET_DIR}/dist/${APP_NAME}/front_bg.wasm ${FRONT_OUTPUT_DIR}/${APP_NAME}/dist/
 glob_cp ${TARGET_DIR}/dist/${APP_NAME}/front.js ${FRONT_OUTPUT_DIR}/${APP_NAME}/dist/
 '''
-dependencies = ["clean-dist"]
+dependencies = ["clean-front-dist"]
 
 [tasks.bundle-front]
 condition = { files_modified = { input = [
@@ -119,11 +119,7 @@ run_task = { name = ["bindgen-front", "optimize-front"] }
 dependencies = ["build-front"]
 
 [tasks.front]
-dependencies = ["bundle-front", "copy-static", "deploy-front", "deploy-manifest"]
-
-[tasks.static-front]
-description = "Deploy a frontend of web assets only, without Rust code"
-dependencies = ["copy-static", "deploy-manifest"]
+dependencies = ["bundle-front", "deploy-front-assets", "deploy-front-dist"]
 
 ## --------------
 ## MARK: Manifest
@@ -177,7 +173,7 @@ dependencies = ["choose-profile"]
 
 [tasks.vendor]
 env = { APP_NAME = "vendor" }
-run_task = "copy-static"
+run_task = "deploy-front-assets"
 
 [tasks.laplace-front]
 env = { APP_NAME = "laplace" }
@@ -196,7 +192,7 @@ run_task = { name = ["front", "back"] }
 [tasks.probe]
 description = "The test backend with its window of buttons: to try the platform by hand, on a device too"
 env = { APP_NAME = "probe" }
-run_task = { name = ["static-front", "back"] }
+run_task = { name = ["deploy-front-assets", "back"] }
 
 [tasks.todo]
 env = { APP_NAME = "todo" }
@@ -208,7 +204,7 @@ run_task = { name = ["front", "back"] }
 
 [tasks.todomvc]
 env = { APP_NAME = "todomvc" }
-run_task = { name = ["static-front"] }
+run_task = { name = ["deploy-front-assets", "deploy-manifest"] }
 
 [tasks.examples]
 dependencies = ["echo", "todo", "notes", "todomvc"]
@@ -354,7 +350,7 @@ args = ["shell", "am", "start", "-n", "${ANDROID_PACKAGE}/.MainActivity"]
 
 [tasks.start]
 env = { APP_NAME = "laplace", RUST_LOG = { value = "info", condition = { env_not_set = ["RUST_LOG"] } } }
-command = "target/${PROFILE}/${APP_NAME}-app"
+command = "target/${PROFILE}/${APP_NAME}"
 dependencies = ["choose-profile"]
 
 [tasks.run]
@@ -430,7 +426,7 @@ args = [
     "test",
     "--release",
     "-p",
-    "laplace-app",
+    "laplace",
     "--test",
     "lapps",
     "--",

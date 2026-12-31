@@ -18,7 +18,7 @@ Laplace — платформа local-first веб-приложений. Поль
 ## Текущее устройство
 
 ```
-┌──────────────────────────── laplace-app (процесс Tauri) ──────────────────────────────┐
+┌────────────────────────────── laplace (процесс Tauri) ────────────────────────────────┐
 │                                                                                       │
 │  окно «laplace» (лаунчер)      окно «echo»                 окно «<lapp>»              │
 │  ┌──────────────────────┐     ┌──────────────────────┐                                │
@@ -42,7 +42,7 @@ Laplace — платформа local-first веб-приложений. Поль
 
 | Крейт | Назначение |
 | --- | --- |
-| `laplace-app` (`crates/app`) | Хост: CLI, чтение `Laplace.toml`, логирование, `LappsManager` (wasmtime), Tauri-команды, раздача ассетов (`FsStoredAssets`), Android-обвязка |
+| `laplace` (`crates/app`) | Хост: CLI, чтение `Laplace.toml`, логирование, `LappsManager` (wasmtime), Tauri-команды, раздача ассетов (`FsStoredAssets`), Android-обвязка |
 | `laplace-settings` | Схемы `Laplace.toml` (`LaplaceSettings`), манифеста лаппа `manifest.toml` (`LappManifestSettings`), решений пользователя (`LappUserSettings`), разрешений и `UpdateQuery`. Общий для хоста и фронта: чтение и запись файлов и `config` — за feature `io`, которую включает только хост, так что без неё крейт собирается под `wasm32-unknown-unknown` |
 | `laplace-common-api` | Сериализуемые `http::{Request, Response, Header}` — общий язык фронта и хоста |
 | `laplace-front-api` | Обёртка над `window.__TAURI__.core.invoke` для wasm-фронтов (`handle_http`, `invoke`) |
@@ -819,7 +819,7 @@ Back может экспортировать необязательный `lapla
 Промежуточная версия (`../old/laplace-new-old`) — первый прототип на Tauri, функционально почти
 совпадающий с текущим кодом (текущий — его доработка).
 
-| Аспект | Прежний `laplace_server` | Текущий `laplace-app` |
+| Аспект | Прежний `laplace_server` | Текущий `laplace` |
 | --- | --- | --- |
 | Оболочка | axum-сервер (HTTP/HTTPS, self-signed TLS) + браузер пользователя | Tauri 2, своё окно на лапп, Android-пакет |
 | Доступ | access token в cookie на путь лаппа | процесс локальный, сети нет; разграничение — по метке окна: команды управления принимаются только от окна `laplace` |

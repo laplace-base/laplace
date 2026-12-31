@@ -3,10 +3,10 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use std::{env, fs, process, thread};
 
-use laplace_app_lib::api::http::{HttpError, process_http};
-use laplace_app_lib::{LappError, LappsManager, State};
 use laplace_common_api::http::{Request, StatusCode};
 use laplace_domain::lapp::name::ReservedLappName;
+use laplace_lib::api::http::{HttpError, process_http};
+use laplace_lib::{LappError, LappsManager, State};
 use laplace_settings::laplace::LappsSettings;
 use laplace_settings::lapp::access::{FrontPermission, Permission};
 use laplace_settings::lapp::update::UpdateQuery;
@@ -94,9 +94,9 @@ impl Fixture {
 
     fn state(&self) -> State {
         State::new(
-            laplace_app_lib::lang::Lang::new("en".into(), None),
+            laplace_lib::lang::Lang::new("en".into(), None),
             LappsManager::load(self.settings().clone()).with_stop_wait(STOP_WAIT),
-            std::sync::Arc::new(laplace_app_lib::assets::FsStoredAssets::new(self.root.join("front"))),
+            std::sync::Arc::new(laplace_lib::assets::FsStoredAssets::new(self.root.join("front"))),
         )
     }
 
@@ -760,7 +760,7 @@ async fn requests_wait_for_the_backend_to_start() {
 
 #[tokio::test]
 async fn full_queue_refuses_at_once() {
-    use laplace_app_lib::lapps::actor::QUEUE_CAPACITY;
+    use laplace_lib::lapps::actor::QUEUE_CAPACITY;
 
     let fixture = Fixture::new("queue-full").lapp_with_back("probe", MANIFEST, Some("probe"), None);
     let state = fixture.state();
@@ -1430,7 +1430,7 @@ async fn outgoing_http_user_network_stays_inside_the_manifest_one() {
 }
 
 /// A subscriber that keeps the messages it gets, as text.
-fn receiver() -> (Arc<Mutex<Vec<String>>>, laplace_app_lib::front::Subscriber) {
+fn receiver() -> (Arc<Mutex<Vec<String>>>, laplace_lib::front::Subscriber) {
     let received = Arc::new(Mutex::new(Vec::new()));
     let sink = received.clone();
     let subscriber = Box::new(move |message: Vec<u8>| {
@@ -2032,7 +2032,7 @@ async fn lapp_request(
             value: forged.as_bytes().to_vec(),
         });
     }
-    laplace_app_lib::api::http::process_lapp_request(state, "caller", "echo", request).await
+    laplace_lib::api::http::process_lapp_request(state, "caller", "echo", request).await
 }
 
 fn caller_headers(response: &laplace_common_api::http::Response) -> Vec<String> {
@@ -2120,7 +2120,7 @@ async fn lapp_request_goes_to_the_target_the_user_has_bound() {
         .lapp("echo", MANIFEST, true, None)
         .lapp("echo2", MANIFEST, true, Some(CALLED_USER));
     let state = fixture.state();
-    let response = laplace_app_lib::api::http::process_lapp_request(&state, "caller", "echo", request())
+    let response = laplace_lib::api::http::process_lapp_request(&state, "caller", "echo", request())
         .await
         .unwrap();
     assert_eq!(caller_headers(&response), ["caller"]);
@@ -2133,7 +2133,7 @@ async fn lapp_request_goes_to_the_target_the_user_has_bound() {
         .lapp("echo", MANIFEST, true, Some(CALLED_USER))
         .lapp("echo2", MANIFEST, true, None);
     let state = fixture.state();
-    match laplace_app_lib::api::http::process_lapp_request(&state, "caller", "echo", request()).await {
+    match laplace_lib::api::http::process_lapp_request(&state, "caller", "echo", request()).await {
         Err(HttpError::Lapp(LappError::LappRequestDenied { target, reason, .. })) => {
             assert_eq!(target.as_str(), "echo2");
             assert!(reason.contains("bound to 'echo'"), "{reason}");
@@ -2143,9 +2143,9 @@ async fn lapp_request_goes_to_the_target_the_user_has_bound() {
 }
 
 mod install {
-    use laplace_app_lib::lapps::install::{InstallAction, recover};
     use laplace_domain::lapp::name::LappName;
     use laplace_lar::Lar;
+    use laplace_lib::lapps::install::{InstallAction, recover};
     use laplace_settings::lapp::install::RemovedData;
 
     use super::*;
@@ -2901,7 +2901,7 @@ mod install {
 
     #[tokio::test]
     async fn installed_lapps_are_told_from_the_deployed_ones() {
-        use laplace_app_lib::lapps::install::installed_lapp_dirs;
+        use laplace_lib::lapps::install::installed_lapp_dirs;
 
         let fixture = Fixture::new("install-dirs");
         let (config, back, front) = (
