@@ -163,6 +163,8 @@ impl Section {
             "tags" => vec![Self::TagsNote],
             "tags_default" => vec![Self::Tags],
             "clean_web_data" => vec![Self::WebData],
+            // With the permission it is in effect with.
+            "confirm_links" => vec![Self::Permissions(LappSide::Front)],
             "permission" => side()
                 .map(|side| vec![Self::Permissions(side), Self::Hosts(side), Self::Requests])
                 .unwrap_or_default(),
@@ -249,6 +251,7 @@ pub fn query(name: &str, params: &HashMap<String, String>) -> Result<UpdateQuery
         "enabled" => query.enabled(checked),
         "autoload" => query.autoload(checked),
         "clean_web_data" => query.clean_web_data(checked),
+        "confirm_links" => query.confirm_links(checked),
         // An empty text is the one of the manifest.
         "title" => query.title(param("text")),
         "description" => query.description(param("text")),
@@ -827,8 +830,38 @@ fn permissions(lapp: &LappInfo, side: LappSide) -> impl Renderable + '_ {
                     @if no_backend {
                         (note(t!("settings.no_backend")))
                     }
+                    @if side == LappSide::Front {
+                        (confirm_links(lapp))
+                    }
                 </div>
             </CheckboxGroup>
+        }
+    }
+}
+
+/// Whether the user is asked before a link of the lapp is opened in the browser: with the
+/// permission to open links, where the lapp has to do with it.
+fn confirm_links(lapp: &LappInfo) -> impl Renderable + '_ {
+    let permission = FrontPermission::OpenLinks;
+    let shown = lapp.manifest_settings.required.permissions.front.contains(&permission)
+        || lapp.user_settings.is_front_allowed(permission);
+    let in_effect = lapp.effective_permissions().front.contains(&permission);
+    let path = update_path(lapp);
+
+    rsx! {
+        @if shown {
+            <Checkbox
+                name="value"
+                value="true"
+                checked=(lapp.user_settings.application.confirm_links)
+                hint=(t!("settings.confirm_links_hint"))
+                attrs=(control!(path, r#"{"field":"confirm_links"}"#))
+            >
+                (t!("settings.confirm_links"))
+            </Checkbox>
+            @if !in_effect {
+                (note(t!("settings.links_need_permission")))
+            }
         }
     }
 }

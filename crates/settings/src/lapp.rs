@@ -70,6 +70,11 @@ pub struct ApplicationUserSettings {
 
     /// How long a call of the backend may run before it is interrupted; no limit if not set.
     pub call_timeout_ms: Option<u64>,
+
+    /// Whether the user is asked before a link of the lapp is opened in the browser, with the
+    /// `open_links` permission given; asked unless unset.
+    #[serde(skip_serializing_if = "bool::clone")]
+    pub confirm_links: bool,
 }
 
 impl Default for ApplicationUserSettings {
@@ -84,6 +89,7 @@ impl Default for ApplicationUserSettings {
             data_dir: None,
             clean_web_data: false,
             call_timeout_ms: None,
+            confirm_links: true,
         }
     }
 }
@@ -1205,6 +1211,14 @@ impl LappUserSettings {
                 self.application.call_timeout_ms = call_timeout_ms;
             } else {
                 query.call_timeout_ms = None;
+            }
+        }
+
+        if let Some(confirm_links) = query.confirm_links {
+            if self.application.confirm_links != confirm_links {
+                self.application.confirm_links = confirm_links;
+            } else {
+                query.confirm_links = None;
             }
         }
 
@@ -2352,6 +2366,46 @@ mod tests {
         assert!(user.apply(unset.clone(), &manifest).unwrap().is_applied());
         assert_eq!(user.application.call_timeout_ms, None);
         assert!(!user.apply(unset, &manifest).unwrap().is_applied());
+    }
+
+    #[test]
+    fn links_are_confirmed_unless_the_user_says_otherwise() {
+        let manifest = lapp_settings(&[FrontPermission::OpenLinks], &[]);
+        let mut user = LappUserSettings::new(&manifest);
+
+        // Asked from the start, which the file does not say; the permission is not given by itself.
+        assert!(user.application.confirm_links);
+        assert!(!user.is_front_allowed(FrontPermission::OpenLinks));
+        assert!(!toml::to_string(&user).unwrap().contains("confirm_links"));
+        let read: LappUserSettings = toml::from_str("[application]\nenabled = true\n").unwrap();
+        assert!(read.application.confirm_links);
+
+        let unset = UpdateQuery::new("test").confirm_links(false);
+        assert_eq!(user.apply(unset.clone(), &manifest).unwrap(), unset);
+        assert!(!user.application.confirm_links);
+        assert!(!user.apply(unset, &manifest).unwrap().is_applied());
+
+        // The file says it, and is read back.
+        let saved = toml::to_string(&user).unwrap();
+        assert!(saved.contains("confirm_links = false"), "{saved}");
+        let read: LappUserSettings = toml::from_str(&saved).unwrap();
+        assert!(!read.application.confirm_links);
+
+        let set = UpdateQuery::new("test").confirm_links(true);
+        assert!(user.apply(set.clone(), &manifest).unwrap().is_applied());
+        assert!(user.application.confirm_links);
+        assert!(!user.apply(set, &manifest).unwrap().is_applied());
+
+        // The permission is given as the manifest asks for it, and only then.
+        let allow = UpdateQuery::new("test").allow_permission(FrontPermission::OpenLinks);
+        assert!(user.apply(allow.clone(), &manifest).unwrap().is_applied());
+        assert!(
+            user.effective_permissions(&manifest)
+                .front
+                .contains(&FrontPermission::OpenLinks)
+        );
+        let mut other = LappUserSettings::new(&lapp_settings(&[], &[]));
+        assert!(other.apply(allow, &lapp_settings(&[], &[])).is_err());
     }
 
     #[test]

@@ -20,8 +20,10 @@ pub mod database;
 pub mod front;
 pub mod lang;
 pub mod lapps;
+pub mod links;
 pub mod logging;
 pub mod outgoing;
+pub mod texts;
 pub mod wasi;
 #[cfg(not(target_os = "android"))]
 pub mod windows;
@@ -41,6 +43,8 @@ pub struct State {
     /// The cleanings of the origins of the lapps that are gone, by their names: where the cleaning
     /// window of a name reports to.
     pub cleanings: Mutex<std::collections::HashMap<String, std::sync::mpsc::Sender<Vec<String>>>>,
+    /// The links the lapps are opening in the browser.
+    pub links: links::Links,
     /// The lapps removed in this run: what is remembered of the window of such a name is of the lapp
     /// that is gone (`windows`).
     #[cfg(not(target_os = "android"))]
@@ -70,6 +74,7 @@ impl State {
             pending_lar: Default::default(),
             schemes,
             cleanings: Default::default(),
+            links: Default::default(),
             #[cfg(not(target_os = "android"))]
             forgotten_windows: Default::default(),
         }
@@ -325,6 +330,14 @@ fn start(lang: Lang, lapps: LappsManager, assets: FsStoredAssets) {
     }
 
     builder
+        // The host alone asks the user and opens the browser: no window is given their commands,
+        // and a link of a page is not opened by the plugin itself.
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(
+            tauri_plugin_opener::Builder::new()
+                .open_js_links_on_click(false)
+                .build(),
+        )
         .manage(state)
         .invoke_handler(tauri::generate_handler![
             api::laplace::get_lang,
@@ -333,6 +346,7 @@ fn start(lang: Lang, lapps: LappsManager, assets: FsStoredAssets) {
             api::laplace::update_lapp,
             api::laplace::data_dir_info,
             api::laplace::open_lapp,
+            api::laplace::open_link,
             api::laplace::start_lapp,
             api::laplace::stop_lapp,
             api::laplace::terminate_lapp,

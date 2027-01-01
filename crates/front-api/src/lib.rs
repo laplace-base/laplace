@@ -3,6 +3,7 @@ use wasm_bindgen::prelude::wasm_bindgen;
 
 pub mod back;
 pub mod http;
+pub mod link;
 
 #[wasm_bindgen]
 extern "C" {

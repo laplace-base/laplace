@@ -167,7 +167,10 @@ mod tests {
         let manifest = LappManifestSettings::load(path).unwrap();
 
         assert_eq!(manifest.title(), "Echo");
-        assert_eq!(manifest.required.permissions.front, [FrontPermission::InvokeBack]);
+        assert_eq!(manifest.required.permissions.front, [
+            FrontPermission::InvokeBack,
+            FrontPermission::OpenLinks
+        ]);
     }
 
     #[test]

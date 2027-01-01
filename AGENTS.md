@@ -307,6 +307,15 @@ need its own way to unpack the bundle.
   A lapp registered after startup would have no scheme until a restart. A lapp window navigates only within
   its own frontend (`on_navigation`, `assets::is_navigation_allowed`) and opens no new windows
   (`on_new_window`). The names `laplace` and `vendor` are reserved (`lapp::is_reserved`).
+- External links (`crates/app/src/links.rs`): a lapp opens an `http(s)` address in the browser of the
+  system, never in a window. The request comes by the `open_link` command
+  (`laplace_front_api::link::open`) or by a link the window is denied (`on_new_window`,
+  `on_navigation` → `links::open_denied`); the host checks the front permission `open_links`
+  (`Lapp::check_open_links`, read on every link — no stop, no reload), parses the address and,
+  unless the user has unset `application.confirm_links` of the lapp, asks with a native dialog.
+  `tauri-plugin-dialog` and `tauri-plugin-opener` are called from Rust only — no window is given
+  their commands. The texts the host itself shows are the launcher strings (`crates/app/src/texts.rs`):
+  English from `crates/front/locales/en.toml`, other languages from the deployed launcher locales.
 - `lapps/config/laplace.windows.json` — the windows as the user has left them (size, position,
   maximized, fullscreen), by window label; desktop only. `tauri-plugin-window-state` restores and
   follows them, `crates/app/src/windows.rs` adds what it does not do: the file is next to the user

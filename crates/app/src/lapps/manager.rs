@@ -5,6 +5,7 @@ use std::{fs, thread};
 
 use laplace_domain::lapp::name::{GlobalLappNames, LappName, LappNameError};
 use laplace_settings::laplace::{LappsSettings, default_runtime_threads};
+use laplace_settings::lapp::access::{FrontPermission, Permission};
 use laplace_settings::lapp::file::LappSettingsError;
 use laplace_settings::lapp::update::{Choice, UpdateQuery};
 use laplace_settings::lapp::{LappInfo, LappSide};
@@ -436,9 +437,13 @@ impl LappsManager {
             updated
         };
 
+        // Opening links is the business of the host and the window: the backend knows nothing of it.
+        let changes_back = |permission: &Option<Permission>| {
+            permission.is_some_and(|permission| permission != Permission::Front(FrontPermission::OpenLinks))
+        };
         let stops = updated.enabled == Some(false)
-            || updated.allow_permission.is_some()
-            || updated.deny_permission.is_some()
+            || changes_back(&updated.allow_permission)
+            || changes_back(&updated.deny_permission)
             || updated.call_timeout_ms.is_some()
             || updated.data_dir.is_some()
             || updated.changes_hosts_of(LappSide::Back);

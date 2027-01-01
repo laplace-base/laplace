@@ -315,6 +315,72 @@ async fn revoking_invoke_back_stops_the_lapp() {
 }
 
 #[tokio::test]
+async fn links_are_opened_with_the_permission_and_asked_about_unless_told_not_to() {
+    const LINKS_MANIFEST: &str = r#"
+[application]
+title = "Links"
+
+[required.permissions]
+front = ["invoke_back", "open_links"]
+"#;
+    let fixture = Fixture::new("links")
+        .lapp("links", LINKS_MANIFEST, true, None)
+        .lapp("echo", MANIFEST, true, None);
+    let state = fixture.state();
+    let lapp = |name: &str| state.lapps.get_entry(name).unwrap();
+    let denied = |name: &str| {
+        matches!(
+            lapp(name).lapp().check_open_links(),
+            Err(LappError::PermissionDenied { permission, .. })
+                if permission == FrontPermission::OpenLinks.into()
+        )
+    };
+
+    // Not given by the manifest alone.
+    assert!(denied("links"));
+    assert!(get(&state, "links").await.is_ok());
+
+    // Given: the user is asked, and the running backend is not stopped for it.
+    let allow = UpdateQuery::new("links").allow_permission(FrontPermission::OpenLinks);
+    assert_eq!(state.lapps.update_lapp(allow.clone()).await.unwrap().1, allow);
+    assert!(state.lapps.is_running("links"));
+    assert!(lapp("links").lapp().check_open_links().unwrap());
+
+    // Not asked any more; the decision is in the file and is read on every link.
+    let unset = UpdateQuery::new("links").confirm_links(false);
+    assert_eq!(state.lapps.update_lapp(unset.clone()).await.unwrap().1, unset);
+    assert!(state.lapps.is_running("links"));
+    assert!(!lapp("links").lapp().check_open_links().unwrap());
+    let saved = std::fs::read_to_string(fixture.settings().user_config_path("links")).unwrap();
+    assert!(
+        saved.contains("confirm_links = false") && saved.contains("open_links"),
+        "{saved}"
+    );
+
+    // A disabled lapp opens nothing, a lapp whose manifest does not ask is not given the permission.
+    let disable = UpdateQuery::new("links").enabled(false);
+    state.lapps.update_lapp(disable).await.unwrap();
+    assert!(matches!(
+        lapp("links").lapp().check_open_links(),
+        Err(LappError::NotEnabled(_))
+    ));
+    let beyond = UpdateQuery::new("echo").allow_permission(FrontPermission::OpenLinks);
+    assert!(matches!(
+        state.lapps.update_lapp(beyond).await,
+        Err(LappError::Refused { .. })
+    ));
+    assert!(denied("echo"));
+
+    // Taken back: denied again, and the backend is still not stopped for it.
+    let enable = UpdateQuery::new("links").enabled(true);
+    state.lapps.update_lapp(enable).await.unwrap();
+    assert!(get(&state, "links").await.is_ok());
+    let deny = UpdateQuery::new("links").deny_permission(FrontPermission::OpenLinks);
+    assert_eq!(state.lapps.update_lapp(deny.clone()).await.unwrap().1, deny);
+    assert!(state.lapps.is_running("links") && denied("links"));
+}
+
+#[tokio::test]
 async fn update_without_changes_keeps_everything() {
     let fixture = Fixture::new("no-op").lapp("echo", MANIFEST, true, None);
     let state = fixture.state();
@@ -356,7 +422,7 @@ async fn window_title_falls_back_to_the_manifest_and_the_name() {
         .lapp("untitled", "[application]\n", true, None);
     let state = fixture.state();
 
-    let title = |name| state.lapps.check_open(name).unwrap().title();
+    let title = |name| state.lapps.check_open(name).unwrap().title().into_owned();
     assert_eq!(title("renamed"), "Mine");
     assert_eq!(title("untitled-user"), "Test");
     assert_eq!(title("untitled"), "untitled");

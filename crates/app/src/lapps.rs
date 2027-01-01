@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::{Duration, Instant};
@@ -185,12 +186,18 @@ impl Lapp {
     }
 
     /// The title of the lapp window: the user's one, else the manifest one, else the lapp name.
-    pub fn title(&self) -> String {
-        [self.user_settings_read().title(), self.manifest_settings.title()]
-            .into_iter()
-            .find(|title| !title.is_empty())
-            .unwrap_or(self.name.as_str())
-            .to_owned()
+    pub fn title(&self) -> Cow<'_, str> {
+        let title = self.user_settings_read().title().to_owned();
+        if !title.is_empty() {
+            return Cow::Owned(title);
+        }
+
+        let title = self.manifest_settings.title();
+        if !title.is_empty() {
+            return Cow::Borrowed(title);
+        }
+
+        Cow::Borrowed(self.name.as_str())
     }
 
     pub fn user_settings_read(&self) -> RwLockReadGuard<'_, LappUserSettings> {
@@ -211,6 +218,27 @@ impl Lapp {
         let permissions = user_settings.effective_permissions(&self.manifest_settings);
         let hosts = user_settings.effective_http_hosts(&self.manifest_settings);
         crate::csp::policy(self.name().as_str(), &permissions, &hosts.front)
+    }
+
+    /// Whether the user is asked before a link of the lapp is opened in the browser; an error if
+    /// the lapp opens no links: it is disabled or its frontend has not the `open_links` permission.
+    /// Read on every link, so a change of the decisions needs neither a stop nor a reload.
+    pub fn check_open_links(&self) -> LappResult<bool> {
+        let user_settings = self.user_settings_read();
+        if !user_settings.enabled() {
+            return Err(LappError::NotEnabled(self.name()));
+        }
+        if !user_settings
+            .effective_permissions(&self.manifest_settings)
+            .front
+            .contains(&FrontPermission::OpenLinks)
+        {
+            return Err(LappError::PermissionDenied {
+                name: self.name(),
+                permission: FrontPermission::OpenLinks.into(),
+            });
+        }
+        Ok(user_settings.application.confirm_links)
     }
 
     /// The deadline of a call of the backend, if the user has set one.

@@ -9,6 +9,8 @@ pub enum FrontPermission {
     Http,
     Websocket,
     LappsOutgoing,
+    /// Opening links to external sites in the browser of the system.
+    OpenLinks,
 }
 
 impl FrontPermission {

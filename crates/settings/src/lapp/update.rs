@@ -142,6 +142,10 @@ pub struct UpdateQuery {
     #[serde(default)]
     pub call_timeout_ms: Option<u64>,
 
+    /// Whether the user is asked before a link of the lapp is opened in the browser.
+    #[serde(default)]
+    pub confirm_links: Option<bool>,
+
     #[serde(default)]
     pub allow_permission: Option<Permission>,
 
@@ -186,6 +190,7 @@ impl UpdateQuery {
             reset_last_run_version,
             clean_web_data,
             call_timeout_ms,
+            confirm_links,
             allow_permission,
             deny_permission,
             allow_http_host,
@@ -204,6 +209,7 @@ impl UpdateQuery {
             || *reset_last_run_version
             || clean_web_data.is_some()
             || call_timeout_ms.is_some()
+            || confirm_links.is_some()
             || allow_permission.is_some()
             || deny_permission.is_some()
             || allow_http_host.is_some()
@@ -293,6 +299,11 @@ impl UpdateQuery {
 
     pub fn call_timeout_ms(mut self, call_timeout_ms: impl Into<Option<u64>>) -> Self {
         self.call_timeout_ms = call_timeout_ms.into();
+        self
+    }
+
+    pub fn confirm_links(mut self, confirm_links: impl Into<Option<bool>>) -> Self {
+        self.confirm_links = confirm_links.into();
         self
     }
 

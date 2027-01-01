@@ -17,4 +17,12 @@ root.insertBefore(html_fragment, root.firstChild);
 
 htmx.process(root);
 
+// An element with `data-open-link` asks the host to open its address in the browser of the system.
+document.addEventListener('click', (event) => {
+    const link = event.target.closest('[data-open-link]');
+    if (link) {
+        wasm.open_link(link.dataset.openLink);
+    }
+});
+
 wasm.init();

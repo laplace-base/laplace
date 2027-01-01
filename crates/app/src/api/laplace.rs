@@ -14,7 +14,7 @@ use crate::assets::{is_navigation_allowed, lapp_url};
 use crate::lapps::data_dir::DataDirInfo;
 use crate::lapps::install::{InstallAction, LarInspection, RemovalInfo};
 use crate::lapps::{LappError, LappResult, webdata};
-use crate::{PendingLar, State};
+use crate::{PendingLar, State, links};
 
 #[tauri::command]
 pub fn get_lang(state: tauri::State<State>) -> String {
@@ -423,6 +423,14 @@ pub async fn terminate_lapp(app: AppHandle, webview_window: WebviewWindow, name:
     Ok(state.lapp_info(&lapp))
 }
 
+/// Opens `url` in the browser of the system for the lapp of the calling window, which needs the
+/// `open_links` permission; the user is asked first, unless the decisions about the lapp say not
+/// to. `false` is the user saying no.
+#[tauri::command]
+pub async fn open_link(app: AppHandle, webview_window: WebviewWindow, url: String) -> Result<bool, String> {
+    links::open(&app, webview_window.label(), &url).await.map_err(reject)
+}
+
 /// Async, since building a window in a synchronous command deadlocks on Windows.
 #[tauri::command]
 pub async fn open_lapp(
@@ -433,7 +441,9 @@ pub async fn open_lapp(
 ) -> Result<(), String> {
     require_launcher(webview_window.label(), "open_lapp").map_err(reject)?;
     log::debug!("Open lapp: {name}");
-    let title = state.lapps.check_open(name).map_err(reject)?.title();
+
+    let lapp = state.lapps.check_open(name).map_err(reject)?;
+    let title = lapp.title();
 
     // The window label is the lapp name — that is what `handle_http` routes by — so a lapp has a
     // single window, and opening it again raises the one that is there instead of failing on the
@@ -466,25 +476,35 @@ pub async fn open_lapp(
                 log::debug!("{} finished loading", payload.url());
             },
         })
-        // Not out of its own frontend: neither to another lapp nor to an external site.
+        // Not out of its own frontend: neither to another lapp nor to an external site. A link to
+        // a site is for the browser of the system, if the lapp may open links.
         .on_navigation({
             let lapp_name = name.to_owned();
+            let app = handle.clone();
             move |url| {
                 let allowed = is_navigation_allowed(&lapp_name, url);
                 if allowed {
                     log::debug!("Navigation: {url}");
+                } else if links::is_external(&lapp_name, url) {
+                    links::open_denied(&app, &lapp_name, url);
                 } else {
                     log::warn!("Lapp '{lapp_name}' is denied the navigation to '{url}'");
                 }
                 allowed
             }
         })
-        // A window opened by the lapp would be neither filtered nor routed to it.
+        // A window opened by the lapp would be neither filtered nor routed to it: a link to a site
+        // is for the browser of the system too.
         .on_new_window({
             let lapp_name = name.to_owned();
+            let app = handle.clone();
 
             move |url, _features| {
-                log::warn!("Lapp '{lapp_name}' is denied opening a new window for '{url}'");
+                if links::is_external(&lapp_name, &url) {
+                    links::open_denied(&app, &lapp_name, &url);
+                } else {
+                    log::warn!("Lapp '{lapp_name}' is denied opening a new window for '{url}'");
+                }
                 NewWindowResponse::Deny
             }
         });

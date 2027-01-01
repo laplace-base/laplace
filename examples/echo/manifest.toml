@@ -5,4 +5,4 @@ description = "The Echo local-first web app example"
 tags = ["example", "echo"]
 
 [required.permissions]
-front = ["invoke_back"]
+front = ["invoke_back", "open_links"]

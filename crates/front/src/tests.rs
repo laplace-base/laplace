@@ -713,6 +713,70 @@ fn narrowed_host_entry_is_shown_as_a_choice_of_the_manifest_one_and_keeps_its_na
 }
 
 #[test]
+fn asking_before_a_link_is_decided_with_the_permission_to_open_links() {
+    let front = |lapp: &LappInfo| {
+        html(settings::section(
+            lapp,
+            &[],
+            Section::Permissions(LappSide::Front),
+            false,
+        ))
+    };
+
+    // A lapp that has nothing to do with links is not asked about them.
+    assert!(!front(&lapp_of("full", FULL_MANIFEST)).contains("Ask before opening a link"));
+
+    // The manifest asks for the permission: the choice is there, told as not in effect until the
+    // permission is given, and asking is what it starts with.
+    let mut lapp = lapp_of(
+        "links",
+        "[application]\n[required.permissions]\nfront = [\"open_links\"]\n",
+    );
+    let asked = front(&lapp);
+    assert!(
+        asked.contains("Open links in the browser") && asked.contains("Ask before opening a link"),
+        "{asked}"
+    );
+    assert!(
+        asked.contains("Not in effect without the permission to open links."),
+        "{asked}"
+    );
+    let change = control(&asked, "confirm_links", "");
+    assert_eq!(
+        settings::query("links", &change).unwrap(),
+        UpdateQuery::new("links").confirm_links(false)
+    );
+    assert_eq!(
+        settings::query("links", &checked(change.clone())).unwrap(),
+        UpdateQuery::new("links").confirm_links(true)
+    );
+    assert_eq!(Section::of(&change), vec![Section::Permissions(LappSide::Front)]);
+    let checkbox = |html: &str| {
+        let at = html.find("Ask before opening a link").unwrap();
+        html[..at]
+            .rfind("<input")
+            .map(|start| html[start..at].contains(" checked"))
+    };
+    assert_eq!(checkbox(&asked), Some(true), "{asked}");
+
+    // Given, and not asked any more.
+    lapp.user_settings.allow_front(FrontPermission::OpenLinks);
+    lapp.user_settings.application.confirm_links = false;
+    let given = front(&lapp);
+    assert!(!given.contains("Not in effect without the permission"), "{given}");
+    assert_eq!(checkbox(&given), Some(false), "{given}");
+
+    // Given, but the manifest asks for it no more: still there to be seen, and not in effect.
+    let mut beyond = lapp_of("links", "[application]\n");
+    beyond.user_settings.allow_front(FrontPermission::OpenLinks);
+    let beyond = front(&beyond);
+    assert!(
+        beyond.contains("Ask before opening a link") && beyond.contains("Not in effect without the permission"),
+        "{beyond}"
+    );
+}
+
+#[test]
 fn decisions_beyond_the_manifest_are_told_as_not_in_effect_and_can_be_taken_back() {
     let mut lapp = lapp_of("full", FULL_MANIFEST);
     lapp.user_settings.allow_front(FrontPermission::Websocket);

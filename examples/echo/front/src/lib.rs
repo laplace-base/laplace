@@ -1,8 +1,8 @@
 use hypertext::prelude::{GlobalAttributes, hypertext_elements};
 use hypertext::{Renderable, RenderableExt, rsx};
 use iconic::fontawesome;
-use laplace_front_api::back;
 use laplace_front_api::http::{Request, handle_http};
+use laplace_front_api::{back, link};
 use wasm_bindgen::prelude::wasm_bindgen;
 use wasm_dom::{self as dom, UnwrapThrowExt};
 use web_sys::HtmlInputElement;
@@ -17,6 +17,8 @@ use wingy_hypertext::link::LinkSetters;
 use wingy_hypertext::link::Target::*;
 use wingy_hypertext::variant::Variant::*;
 use wingy_hypertext_web::init_page_element;
+
+const GITHUB_URL: &str = "https://github.com/laplace-base/laplace";
 
 #[wasm_bindgen]
 pub fn init() {
@@ -40,6 +42,16 @@ pub async fn subscribe(on_message: js_sys::Function) -> Result<(), String> {
 #[wasm_bindgen]
 pub async fn send(message: Vec<u8>) -> Result<(), String> {
     back::send(&message).await.map_err(|err| err.to_string())
+}
+
+/// Asks the host to open `url` in the browser of the system: the way that works on every platform.
+#[wasm_bindgen]
+pub async fn open_link(url: String) {
+    match link::open(&url).await {
+        Ok(true) => log::debug!("'{url}' is opened in the browser"),
+        Ok(false) => log::debug!("The user has not let '{url}' be opened"),
+        Err(err) => log::error!("'{url}' is not opened: {err}"),
+    }
 }
 
 #[wasm_bindgen]
@@ -124,11 +136,21 @@ pub fn render_root() -> String {
                     <span id="brand-name" class=(HEADING_M, " ", "wa-desktop-only")>"Echo example"</span>
                 </div>
                 <div class=(CLUSTER, " ", GAP_XS)>
-                    <Button variant=Brand appearance=Accent class=SIZE_SMALL href="https://github.com/laplace-base/laplace" target=Blank>
+                    // A plain link: the window is denied to follow it, and the host opens it in the
+                    // browser where the platform lets it see the link.
+                    <Button variant=Brand appearance=Accent class=SIZE_SMALL href=GITHUB_URL target=Blank>
                         <span class=(START, " ", ICON)>
                             (fontawesome::brand::Github)
                         </span>
                         "GitHub"
+                    </Button>
+                    // The same by the `open_link` command (`main.js`), which works everywhere.
+                    <Button
+                        appearance=Outlined
+                        class=SIZE_SMALL
+                        attrs=(attrs!("type" = &"button", "data-open-link" = &GITHUB_URL))
+                    >
+                        "GitHub (open_link)"
                     </Button>
                 </div>
             </header>
