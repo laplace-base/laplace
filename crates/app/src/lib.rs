@@ -23,6 +23,8 @@ pub mod lapps;
 pub mod logging;
 pub mod outgoing;
 pub mod wasi;
+#[cfg(not(target_os = "android"))]
+pub mod windows;
 
 pub struct State {
     pub lang: Lang,
@@ -39,6 +41,10 @@ pub struct State {
     /// The cleanings of the origins of the lapps that are gone, by their names: where the cleaning
     /// window of a name reports to.
     pub cleanings: Mutex<std::collections::HashMap<String, std::sync::mpsc::Sender<Vec<String>>>>,
+    /// The lapps removed in this run: what is remembered of the window of such a name is of the lapp
+    /// that is gone (`windows`).
+    #[cfg(not(target_os = "android"))]
+    pub forgotten_windows: Mutex<std::collections::HashSet<String>>,
 }
 
 pub struct PendingLar {
@@ -64,6 +70,8 @@ impl State {
             pending_lar: Default::default(),
             schemes,
             cleanings: Default::default(),
+            #[cfg(not(target_os = "android"))]
+            forgotten_windows: Default::default(),
         }
     }
 
@@ -283,6 +291,25 @@ fn start(lang: Lang, lapps: LappsManager, assets: FsStoredAssets) {
 
     let assets = Arc::new(assets);
     let mut builder = tauri::Builder::default();
+
+    // The windows are opened as they were closed, those of the lapps that are there.
+    #[cfg(not(target_os = "android"))]
+    {
+        let path = windows::state_path(&lapps.settings().config_root);
+        let known = lapps.registred_lapp_names();
+        let is_known =
+            |label: &str| label == ReservedLappName::LAUNCHER || known.iter().any(|name| name.as_ref() == label);
+        match windows::forget_absent(&path, is_known) {
+            Ok(0) => {},
+            Ok(forgotten) => log::info!("Forgotten the windows of {forgotten} lapps that are gone"),
+            Err(err) => log::warn!("The remembered windows '{}' are not checked: {err}", path.display()),
+        }
+        builder = builder.plugin(windows::plugin(&path)).on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { .. } = event {
+                windows::save(window.app_handle());
+            }
+        });
+    }
 
     let state = State::new(lang, lapps, assets);
     {

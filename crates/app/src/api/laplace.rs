@@ -277,6 +277,14 @@ pub async fn remove_lapp(
         .await
         .map_err(reject)?;
 
+    // The window of a lapp installed later under this name is not the one of this lapp.
+    #[cfg(not(target_os = "android"))]
+    state
+        .forgotten_windows
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .insert(name.clone());
+
     let web_data = if clean_web_data {
         match clean_origin(&app, &name).await {
             Ok(()) => WebDataCleaning::Cleaned,
@@ -481,13 +489,42 @@ pub async fn open_lapp(
             }
         });
 
-    #[cfg(target_os = "android")]
-    let builder = builder.activity_name(android::LAPP_ACTIVITY);
+    let builder = cfg_select! {
+        target_os = "android" => builder.activity_name(android::LAPP_ACTIVITY),
+        // Shown as it was closed, not on its way there: the window is restored when it is built.
+        _ => builder.visible(false),
+    };
 
-    builder
+    let window = builder
         .build()
-        .map(drop)
-        .map_err(|err| reject(format!("Failed to open the window of lapp '{name}': {err}")))
+        .map_err(|err| reject(format!("Failed to open the window of lapp '{name}': {err}")))?;
+
+    cfg_select! {
+        target_os = "android" => drop(window),
+        _ => {
+            let is_forgotten = state
+                .forgotten_windows
+                .lock()
+                .unwrap_or_else(|err| err.into_inner())
+                .remove(name);
+            // After the plugin, which restores the window on the main thread once it is built.
+            let shown = window.clone();
+            let lapp_name = name.to_owned();
+            window
+                .run_on_main_thread(move || {
+                    if is_forgotten {
+                        crate::windows::reset(&shown);
+                    }
+                    shown
+                        .show()
+                        .and_then(|()| shown.set_focus())
+                        .unwrap_or_else(|err| log::warn!("Failed to show the window of lapp '{lapp_name}': {err}"));
+                })
+                .unwrap_or_else(|err| log::warn!("Failed to show the window of lapp '{name}': {err}"));
+        },
+    }
+
+    Ok(())
 }
 
 /// Brings the window that is already open back in front of the user.

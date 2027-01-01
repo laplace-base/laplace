@@ -151,7 +151,7 @@ dependencies = ["choose-profile"]
 [tasks.deploy-back]
 script_runner = "@duckscript"
 script = '''
-cp target/wasm32-wasip2/${PROFILE_BUILD_DIR}/${APP_NAME}_back.wasm ${BACK_OUTPUT_DIR}/${APP_NAME}/back.wasm
+cp ${TARGET_DIR}/wasm32-wasip2/${PROFILE_BUILD_DIR}/${APP_NAME}_back.wasm ${BACK_OUTPUT_DIR}/${APP_NAME}/back.wasm
 '''
 
 [tasks.back]
@@ -350,7 +350,7 @@ args = ["shell", "am", "start", "-n", "${ANDROID_PACKAGE}/.MainActivity"]
 
 [tasks.start]
 env = { APP_NAME = "laplace", RUST_LOG = { value = "info", condition = { env_not_set = ["RUST_LOG"] } } }
-command = "target/${PROFILE}/${APP_NAME}"
+command = "${TARGET_DIR}/${PROFILE}/${APP_NAME}"
 dependencies = ["choose-profile"]
 
 [tasks.run]

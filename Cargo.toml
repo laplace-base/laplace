@@ -73,6 +73,7 @@ sha2 = "0.11"
 strum = { version = "0.28", features = ["derive"] }
 tauri = { version = "2.13", features = ["config-toml", "devtools"] }
 tauri-build = { version = "2.8", default-features = false, features = ["config-toml"] }
+tauri-plugin-window-state = "2.5"
 thiserror = "2.0"
 todo-common = { path = "examples/todo/common" }
 tokio = { version = "1.54", default-features = false }

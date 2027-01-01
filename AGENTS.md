@@ -307,6 +307,14 @@ need its own way to unpack the bundle.
   A lapp registered after startup would have no scheme until a restart. A lapp window navigates only within
   its own frontend (`on_navigation`, `assets::is_navigation_allowed`) and opens no new windows
   (`on_new_window`). The names `laplace` and `vendor` are reserved (`lapp::is_reserved`).
+- `lapps/config/laplace.windows.json` — the windows as the user has left them (size, position,
+  maximized, fullscreen), by window label; desktop only. `tauri-plugin-window-state` restores and
+  follows them, `crates/app/src/windows.rs` adds what it does not do: the file is next to the user
+  decisions (an absolute path given to the plugin), it is written when any window is closed, the
+  cleaning window is not remembered, and the window of a removed lapp is forgotten — at startup
+  (`forget_absent`, before the plugin reads the file) and, for a lapp removed in this run, when a
+  window of its name is opened (`State::forgotten_windows`, `reset`). A lapp window is built hidden
+  and shown on the main thread after the plugin has restored it.
 - `crates/app/gen/android/app/src/main/assets/data/Laplace.toml` — the same platform config for the
   Android package, with paths relative to the data directory. It is unpacked once and never
   overwritten afterwards, so on a device the file the app reads is

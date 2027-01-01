@@ -291,7 +291,7 @@ fn inspection_view(inspection: &LarInspection) -> impl Renderable + '_ {
             <div class=(SPLIT, " ", GAP_S, " wa-align-items-end")>
                 @let name = inspection.new_name.as_ref().map(|name| name.as_str()).unwrap_or("");
                 <Input name="name" value=name label=(t!("add.name")) required=true />
-                <Button appearance=Outlined>(t!("add.install_new"))</Button>
+                <Button variant=Brand>(t!("add.install_new"))</Button>
             </div>
             // What a window has left at the origin of the name goes to the new lapp, unless it is
             // cleaned first. Always offered: the list of the leftovers can be wrong. Marked when it
