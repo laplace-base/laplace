@@ -45,6 +45,9 @@ pub fn policy(lapp_name: &str, permissions: &PermissionsSettings, hosts: &Effect
         format!("style-src {own} 'unsafe-inline'"),
         format!("connect-src {own} ipc: http://ipc.localhost https://ipc.localhost{http}{websocket}"),
         format!("img-src {own} data: blob:{http}"),
+        // Sound and video the window has as bytes play from a `blob:` URL, which only its own code
+        // makes, of what it already has. Not `data:`; scripts and workers from `blob:` stay closed.
+        format!("media-src {own} blob:{http}"),
         "frame-src 'none'; object-src 'none'; form-action 'none'; base-uri 'none'".into(),
     ]
     .join("; ")
@@ -116,6 +119,15 @@ mod tests {
             directive(&policy, "img-src"),
             "img-src 'self' lapp-echo: http://lapp-echo.localhost https://lapp-echo.localhost data: blob:"
         );
+        assert_eq!(
+            directive(&policy, "media-src"),
+            "media-src 'self' lapp-echo: http://lapp-echo.localhost https://lapp-echo.localhost blob:"
+        );
+        // A `blob:` is for what is shown and played, not for what runs.
+        for runs in ["default-src", "script-src", "style-src", "connect-src"] {
+            assert!(!directive(&policy, runs).contains("blob:"), "{runs}");
+        }
+        assert!(!policy.contains("worker-src"));
         assert!(!policy.contains("wss:"));
         for closed in ["frame-src", "object-src", "form-action", "base-uri"] {
             assert_eq!(directive(&policy, closed), format!("{closed} 'none'"));
@@ -127,7 +139,7 @@ mod tests {
         let hosts = effective_hosts(&["api.example.org", "*.cdn.example.org"]);
         let policy = policy("echo", &permissions(&[FrontPermission::Http]), &hosts);
 
-        for name in ["connect-src", "img-src"] {
+        for name in ["connect-src", "img-src", "media-src"] {
             let directive = directive(&policy, name);
             assert!(directive.contains(" https://api.example.org"), "{directive}");
             assert!(directive.contains(" https://*.cdn.example.org"), "{directive}");
@@ -143,7 +155,7 @@ mod tests {
             &EffectiveHosts::default(),
         );
 
-        for name in ["connect-src", "img-src"] {
+        for name in ["connect-src", "img-src", "media-src"] {
             let directive = directive(&policy, name);
             assert!(
                 directive
@@ -163,6 +175,7 @@ mod tests {
 
         assert!(directive(&policy, "connect-src").ends_with(" https:"));
         assert!(directive(&policy, "img-src").ends_with(" https:"));
+        assert!(directive(&policy, "media-src").ends_with(" blob: https:"));
     }
 
     #[test]
@@ -174,6 +187,7 @@ mod tests {
         assert!(connect.ends_with(" wss://ws.example.org"), "{connect}");
         assert!(!connect.contains("https://ws.example.org"));
         assert!(!directive(&policy, "img-src").contains("example"));
+        assert!(!directive(&policy, "media-src").contains("example"));
     }
 
     #[test]

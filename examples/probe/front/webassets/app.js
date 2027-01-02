@@ -143,6 +143,54 @@ async function capture(title, constraints) {
     }
 }
 
+/** A second of a 440 Hz tone as a WAV file: 16-bit mono, 8 kHz. */
+function tone() {
+    const rate = 8000;
+    const wav = new DataView(new ArrayBuffer(44 + rate * 2));
+    const ascii = (offset, text) => [...text].forEach((ch, index) => wav.setUint8(offset + index, ch.charCodeAt(0)));
+    ascii(0, "RIFF");
+    wav.setUint32(4, 36 + rate * 2, true);
+    ascii(8, "WAVEfmt ");
+    wav.setUint32(16, 16, true);
+    wav.setUint16(20, 1, true);
+    wav.setUint16(22, 1, true);
+    wav.setUint32(24, rate, true);
+    wav.setUint32(28, rate * 2, true);
+    wav.setUint16(32, 2, true);
+    wav.setUint16(34, 16, true);
+    ascii(36, "data");
+    wav.setUint32(40, rate * 2, true);
+    for (let index = 0; index < rate; index++)
+        wav.setInt16(44 + index * 2, Math.sin((2 * Math.PI * 440 * index) / rate) * 8000, true);
+    return new Blob([wav], { type: "audio/wav" });
+}
+
+/** Plays a sound the window has as bytes through an `<audio>` element: from a `blob:` URL. */
+async function play() {
+    const done = line("audio from blob:");
+    const url = URL.createObjectURL(tone());
+    const audio = new Audio();
+    // What the policy of the window does not let through is told by this event, not by the element.
+    const violated = (event) => done("error", `the policy of the window: ${event.violatedDirective} ${event.blockedURI}`);
+    document.addEventListener("securitypolicyviolation", violated, { once: true });
+    try {
+        await new Promise((resolve, reject) => {
+            audio.addEventListener("ended", resolve, { once: true });
+            audio.addEventListener("error", () => reject(new Error(audio.error?.message || "the element has failed")), {
+                once: true,
+            });
+            audio.src = url;
+            audio.play().catch(reject);
+        });
+        done("ok", `played ${audio.duration.toFixed(1)} s`);
+    } catch (err) {
+        done("error", `${err.name}: ${err.message}`);
+    } finally {
+        document.removeEventListener("securitypolicyviolation", violated);
+        URL.revokeObjectURL(url);
+    }
+}
+
 const devices = { microphone: { audio: true }, camera: { video: true }, both: { audio: true, video: true } };
 for (const [id, constraints] of Object.entries(devices))
     document.getElementById(id).addEventListener("click", () => capture(id, constraints));
@@ -152,6 +200,7 @@ for (const button of document.querySelectorAll("button[data-body]"))
 for (const button of document.querySelectorAll("button[data-path]"))
     button.addEventListener("click", () => request(path(button.dataset.path)));
 document.getElementById("send").addEventListener("click", () => send(document.getElementById("message").value));
+document.getElementById("play").addEventListener("click", play);
 document.getElementById("clear").addEventListener("click", () => log.replaceChildren());
 
 subscribe();
