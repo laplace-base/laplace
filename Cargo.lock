@@ -2945,6 +2945,7 @@ dependencies = [
  "papaya",
  "percent-encoding",
  "rusqlite",
+ "rust-i18n",
  "serde",
  "serde_json",
  "tauri",

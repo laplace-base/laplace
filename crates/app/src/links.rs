@@ -14,12 +14,13 @@ use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use laplace_domain::lapp::name::LappName;
+use rust_i18n::t;
 use tauri::{AppHandle, Manager as _, Url};
 use tauri_plugin_dialog::{DialogExt as _, MessageDialogButtons};
 use tauri_plugin_opener::OpenerExt as _;
 
 use crate::lapps::LappError;
-use crate::{State, assets, texts};
+use crate::{State, assets};
 
 /// The longest address a lapp may ask to open.
 pub const MAX_URL_LEN: usize = 2048;
@@ -205,13 +206,11 @@ pub fn open_denied(app: &AppHandle, lapp_name: &str, url: &Url) {
 /// Asks the user whether the lapp titled `title` opens `url`: a dialog of the host, over the window
 /// of the lapp, which the lapp neither draws nor answers.
 async fn ask(app: &AppHandle, lapp_name: LappName, title: &str, url: &Url) -> bool {
-    let state = app.state::<State>();
-    let lang = state.lang.get();
-    let text = |key: &str, args: &[(&str, &str)]| texts::text(state.assets.root(), &lang, key, args);
+    let lang = app.state::<State>().lang.get();
 
     let message = format!(
         "{}\n\n{}",
-        text("links.confirm_message", &[("name", title)]),
+        t!("links.confirm_message", locale = &lang, name = title),
         shown(url)
     );
     let dialog = app
@@ -219,8 +218,8 @@ async fn ask(app: &AppHandle, lapp_name: LappName, title: &str, url: &Url) -> bo
         .message(message)
         .title(title)
         .buttons(MessageDialogButtons::OkCancelCustom(
-            text("links.open", &[]),
-            text("links.cancel", &[]),
+            t!("links.open", locale = &lang).into_owned(),
+            t!("links.cancel", locale = &lang).into_owned(),
         ));
 
     #[cfg(not(target_os = "android"))]

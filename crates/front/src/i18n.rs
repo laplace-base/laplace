@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use std::sync::OnceLock;
 
 use const_format::concatcp;
+use laplace_settings::locale;
 use rust_i18n::SimpleBackend;
 use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::JsFuture;
@@ -38,55 +39,22 @@ impl rust_i18n::Backend for LoadedLocales {
     }
 }
 
-/// The strings of a language file: nested tables give dotted keys, `a.b` for `[a] b = …`.
-pub fn parse(content: &str) -> Result<Messages, String> {
-    fn flatten(table: &toml::Table, prefix: &str, messages: &mut Messages) {
-        for (key, value) in table {
-            let key = if prefix.is_empty() {
-                key.clone()
-            } else {
-                format!("{prefix}.{key}")
-            };
-            match value {
-                toml::Value::String(text) => {
-                    messages.insert(key.into(), text.clone().into());
-                },
-                toml::Value::Table(table) => flatten(table, &key, messages),
-                _ => {},
-            }
-        }
-    }
-
-    let table: toml::Table = content.parse().map_err(|err| format!("{err}"))?;
-    let mut messages = Messages::new();
-    flatten(&table, "", &mut messages);
-    Ok(messages)
-}
-
 /// Loads every language of the index; one that fails is left out, with a warning.
 pub async fn load() -> Result<(), String> {
-    let index = fetch_text(concatcp!(LOCALES_URL, "/index.toml"))
+    let index = fetch_text(concatcp!(LOCALES_URL, "/", locale::INDEX_FILE))
         .await
         .map_err(|err| format!("No languages besides English: {err}"))?;
-    let langs: Vec<String> = index
-        .parse::<toml::Table>()
-        .map_err(|err| format!("Invalid index of the languages: {err}"))?
-        .get("langs")
-        .and_then(toml::Value::as_array)
-        .map(|langs| {
-            langs
-                .iter()
-                .filter_map(|lang| lang.as_str().map(str::to_owned))
-                .collect()
-        })
-        .ok_or_else(|| "Empty language list".to_string())?;
+    let langs = locale::langs(&index)?;
 
     let mut backend = SimpleBackend::new();
     for lang in langs {
-        let messages = fetch_text(&format!("{LOCALES_URL}/{lang}.toml"))
+        let messages: Messages = fetch_text(&format!("{LOCALES_URL}/{}", locale::file_name(&lang)))
             .await
-            .and_then(|content| parse(&content))
-            .map_err(|err| format!("The language '{lang}' is left out: {err}"))?;
+            .and_then(|content| locale::parse(&content))
+            .map_err(|err| format!("The language '{lang}' is left out: {err}"))?
+            .into_iter()
+            .map(|(key, text)| (key.into(), text.into()))
+            .collect();
 
         backend.add_translations(lang.into(), messages);
     }

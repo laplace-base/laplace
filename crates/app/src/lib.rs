@@ -18,15 +18,19 @@ pub mod assets;
 pub mod csp;
 pub mod database;
 pub mod front;
+pub mod i18n;
 pub mod lang;
 pub mod lapps;
 pub mod links;
 pub mod logging;
 pub mod outgoing;
-pub mod texts;
 pub mod wasi;
 #[cfg(not(target_os = "android"))]
 pub mod windows;
+
+// The strings of the host are those of the launcher: English built in, and the other languages
+// loaded at run time (`i18n`).
+rust_i18n::i18n!("../front/locales", fallback = "en", backend = i18n::LoadedLocales);
 
 pub struct State {
     pub lang: Lang,
@@ -294,6 +298,7 @@ fn start(lang: Lang, lapps: LappsManager, assets: FsStoredAssets) {
     let mut context = tauri::generate_context!();
     context.set_assets(Box::new(NoAssets));
 
+    i18n::load(assets.root());
     let assets = Arc::new(assets);
     let mut builder = tauri::Builder::default();
 

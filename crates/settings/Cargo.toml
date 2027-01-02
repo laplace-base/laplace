@@ -10,6 +10,9 @@ description = "The settings lib of the local-firs web-application platform"
 [features]
 # Reading and writing the settings files; the host enables it, a wasm frontend does without.
 io = ["dep:config", "dep:thiserror", "dep:toml"]
+# Reading the language files of the platform.
+locale = ["dep:toml"]
+default = ["locale"]
 
 [dependencies]
 config = { workspace = true, optional = true }

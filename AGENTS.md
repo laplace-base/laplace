@@ -310,12 +310,18 @@ need its own way to unpack the bundle.
 - External links (`crates/app/src/links.rs`): a lapp opens an `http(s)` address in the browser of the
   system, never in a window. The request comes by the `open_link` command
   (`laplace_front_api::link::open`) or by a link the window is denied (`on_new_window`,
-  `on_navigation` → `links::open_denied`); the host checks the front permission `open_links`
+  `on_navigation` → `links::open_denied`); in a lapp write an external link as a plain
+  `<a href>` without `target="_blank"` — that goes through `on_navigation`, which every platform
+  has, while `on_new_window` is not supported on Android and iOS; the host checks the front permission `open_links`
   (`Lapp::check_open_links`, read on every link — no stop, no reload), parses the address and,
   unless the user has unset `application.confirm_links` of the lapp, asks with a native dialog.
   `tauri-plugin-dialog` and `tauri-plugin-opener` are called from Rust only — no window is given
-  their commands. The texts the host itself shows are the launcher strings (`crates/app/src/texts.rs`):
-  English from `crates/front/locales/en.toml`, other languages from the deployed launcher locales.
+  their commands. The texts the host itself shows are the launcher strings, through `rust-i18n` as in
+  the front (`crates/app/src/i18n.rs`): English built in from `crates/front/locales/en.toml`, other
+  languages loaded from the deployed launcher locales once, at startup (a `OnceLock`, as in the
+  front: no lock to give a text, a new language needs a restart); pass the
+  language to `t!` explicitly (`locale = &state.lang.get()`), add a host string to the launcher
+  locale files. Both halves parse the files with `laplace_settings::locale` (feature `locale`).
 - `lapps/config/laplace.windows.json` — the windows as the user has left them (size, position,
   maximized, fullscreen), by window label; desktop only. `tauri-plugin-window-state` restores and
   follows them, `crates/app/src/windows.rs` adds what it does not do: the file is next to the user
