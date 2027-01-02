@@ -15,7 +15,9 @@ hosts sandboxed applications called **lapps**. Each lapp has two halves:
   `hypertext` + `wingy-hypertext`, driven client-side by htmx.
 
 The frontend never talks HTTP over a socket. It builds a `laplace_common_api::http::Request`,
-calls the Tauri command `handle_http`, and the host converts it to WIT types and invokes the
+calls the Tauri command `handle_http` — the request is the body of the command and the response its
+answer, both as frames of bytes (`laplace_common_api::frame`: head length, JSON head, body), never
+JSON around a body — and the host converts it to WIT types and invokes the
 lapp's `handler.handle`. The Tauri window *label* is the lapp name — that is how
 `handle_http` (`crates/app/src/api/http.rs`) picks which lapp receives the request.
 
@@ -30,8 +32,8 @@ lapp's `handler.handle`. The Tauri window *label* is the lapp name — that is h
 
 Installing lapps: `crates/app/src/lapps/install.rs` (`inspect_lar`/`install_lar`, directory replacement through `.<name>.tmp` → `.new` → `<name>` with `.prev`, `recover` at startup), launcher dialog in `crates/front/src/add.rs`; removal (`removal_info`/`remove_lapp` in the same host module, dialog in `crates/front/src/remove.rs`) deletes the default data directory only on the user's explicit mark and never a data directory outside of it; what the window of a removed lapp left in the webview profile is cleaned by a host-served page at its origin (`crates/app/src/lapps/webdata.rs`, `crates/app/assets/clean/`), on the user's choice; the registry is `papaya::HashMap<String, Arc<LappEntry>>`, read through `LappsManager::entry`, which clones the `Arc<LappEntry>` out — no guard of the map is handed out. The vendored wingy styles in `webassets/vendor/wingy/style` are a copy of `webassets/style` of the wingy revision in `Cargo.lock` — update them together.
 | `crates/i18n` | `laplace-i18n` | The languages loaded at run time, shared by the launcher and the host: parsing of `<lang>.toml` and `index.toml`, the `rust-i18n` backend `LoadedLocales` over a `OnceLock` and `install`, which sets the languages once |
-| `crates/common-api` | `laplace-common-api` | Serde-able `http::{Request,Response,Header}` shared by host and front |
-| `crates/front-api` | `laplace-front-api` | wasm-side bindings to `window.__TAURI__.core.invoke` |
+| `crates/common-api` | `laplace-common-api` | `http::{Request,Response,Header}` shared by host and front, and `frame`: a request or a response as bytes, the way it goes between a window and the host |
+| `crates/front-api` | `laplace-front-api` | wasm-side bindings to `window.__TAURI__.core.invoke`: `http::handle_http`, `http::request_lapp`, `back::{subscribe, send}`, `link::open`; `body::binary_body` gives bytes to a command raw, or as `{"base64"}` where the IPC is JSON |
 | `crates/back-api` | `laplace-back-api` | SDK of lapp backs: `wit_bindgen::generate!` bindings, trait `Lapp` + `export!`, WIT ↔ `http` conversion, `Router` |
 | `examples/echo/{back,front}` | `echo-back`, `echo-front` | Reference lapp |
 | `examples/probe/{back,front}` | `probe-back` | Test-only back the host tests drive (loop, sleep, endless query, computing, out of memory, `init` — failing or slow by the last run version —, output, panic, files, outgoing HTTP via `/fetch?url=…`, push via `/push` and `on_message`); its window of buttons also asks the webview for the microphone and the camera |
@@ -39,7 +41,7 @@ Installing lapps: `crates/app/src/lapps/install.rs` (`inspect_lar`/`install_lar`
 | `examples/notes/{back,front,common}` | `notes-back`, `notes-front`, `notes-common` | Notes lapp: markdown files `<name>.md` in the lapp data directory (`file_read`/`file_write`, `std::fs` on `/`); the front renders markdown with `pulldown-cmark`, HTML in notes shown as text; the host tests run the back |
 | `examples/todomvc/front` | — | TodoMVC in vanilla JS (`tastejs/todomvc` `javascript-es6`), a frontend only: `store.js` reaches the todo back through `request_lapp`; deployed by `cargo make todomvc` (`static-front`: web assets and manifest, no Rust); see its README for the user decisions both lapps need |
 | `wit/` | — | The WIT package `laplace:lapp` every lapp back is built for; the bindings are generated at compile time (`laplace-back-api`), nothing is committed |
-| `webassets/vendor` | — | Vendored htmx + wingy CSS, deployed as the `vendor` "app" |
+| `webassets/vendor` | — | Vendored htmx + wingy CSS and `laplace/front-api.js` — `handle_http`, `request_lapp`, `send_to_back` for a frontend in JavaScript, the same frames as `laplace-front-api` —, deployed as the `vendor` "app" |
 | `crates/app/gen/android` | — | Generated-but-committed Android Studio project (`cargo tauri android init`); `app/src/main/assets/data/` is what the app unpacks at startup |
 | `lapps/` | — | Gitignored. **Build output**: `lapps/back/<name>/{manifest.toml,back.wasm}`, `lapps/front/<name>/`. **Runtime, user-owned, never touched by `cargo make`**: `lapps/config/<name>.toml`, `lapps/data/<name>/` (see Configuration) |
 | `docs/` | — | Architecture, domain glossary and requirements (Russian); read before design work |
@@ -257,8 +259,10 @@ need its own way to unpack the bundle.
   `log.spec`, `lapps.back_root`, `lapps.config_root`, `lapps.data_root`, `lapps.allowed`,
   `lapps.memory_limit_mb` (256 MB per instance), `lapps.runtime_threads` (worker threads of the
   runtime of the lapps; if not set, the number of cores, on Android a half of them and four at most)
-  and `lapps.queue_timeout_ms` (how long a request waits for a busy
-  backend, 10 s); neither of the two may be zero. There is no platform-wide call deadline: it is a
+  `lapps.queue_timeout_ms` (how long a request waits for a busy backend, 10 s) and
+  `lapps.max_body_mb` (the largest body of a request, of a response and of a `send_to_back`
+  message, 64 MB: a larger one is `LappError::BodyTooLarge`, not a failed instance); none of the
+  three may be zero. There is no platform-wide call deadline: it is a
   user decision per lapp (`application.call_timeout_ms` in `lapps.config_root/<name>.toml`).
   The stdout / stderr of a lapp backend are logged under the target `lapp::<name>` (`info` / `warn`),
   so `log.spec = "info, lapp::echo=debug"` tunes one lapp. Path is

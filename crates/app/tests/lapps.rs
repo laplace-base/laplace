@@ -524,6 +524,164 @@ front = ["invoke_back", "microphone"]
     }
 }
 
+/// A request as the body of a command, through the backend of `lapp_name`, and the response as the
+/// answer of the command: what `handle_http` does, without Tauri.
+async fn command(
+    state: &State,
+    lapp_name: &str,
+    body: tauri::ipc::InvokeBody,
+) -> Result<tauri::ipc::InvokeResponseBody, String> {
+    use laplace_lib::api::http::{read_request, write_response};
+
+    let (request, carrier) = read_request(&body, state.lapps.max_body_len())?;
+    let response = process_http(state, lapp_name, request)
+        .await
+        .map_err(|err| err.to_string())?;
+    write_response(&response, carrier)
+}
+
+#[tokio::test]
+async fn bodies_go_to_the_backend_and_back_as_bytes() {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::STANDARD;
+    use laplace_common_api::frame;
+    use tauri::ipc::{InvokeBody, InvokeResponseBody};
+
+    let fixture = Fixture::new("bodies").lapp_with_back("probe", MANIFEST, Some("probe"), None);
+    let state = fixture.state();
+    let request = |path: &str, body: &[u8]| {
+        let request = Request::builder()
+            .method("POST")
+            .uri(format!("/api/{path}"))
+            .body(body.to_vec())
+            .build()
+            .unwrap();
+        frame::encode_request(&request).unwrap()
+    };
+
+    // Every value of a byte, twice over and not a multiple of three long; no body at all.
+    let every_byte: Vec<u8> = (0..=u8::MAX).chain((0..=u8::MAX).rev()).chain([0, 255]).collect();
+    for sent in [every_byte.as_slice(), &[]] {
+        // The IPC carries raw bodies: the frame as it is, both ways.
+        let answer = command(&state, "probe", InvokeBody::Raw(request("echo", sent))).await;
+        let InvokeResponseBody::Raw(answer) = answer.unwrap() else {
+            panic!("the answer to raw bytes is not raw");
+        };
+        let response = frame::decode_response(answer).unwrap();
+        assert_eq!(response.status, StatusCode::OK);
+        assert_eq!(response.body, sent);
+
+        // The IPC is JSON: the frame in base64, both ways.
+        let message = serde_json::json!({ "base64": STANDARD.encode(request("echo", sent)) });
+        let answer = command(&state, "probe", InvokeBody::Json(message)).await;
+        let InvokeResponseBody::Json(answer) = answer.unwrap() else {
+            panic!("the answer to JSON is not JSON");
+        };
+        let answer: serde_json::Value = serde_json::from_str(&answer).unwrap();
+        let answer = STANDARD.decode(answer["base64"].as_str().unwrap()).unwrap();
+        assert_eq!(frame::decode_response(answer).unwrap().body, sent);
+    }
+
+    // A body the backend only takes, and one it only gives.
+    let answer = command(&state, "probe", InvokeBody::Raw(request("size", &every_byte))).await;
+    let InvokeResponseBody::Raw(answer) = answer.unwrap() else {
+        panic!("not raw");
+    };
+    assert_eq!(
+        frame::decode_response(answer).unwrap().body,
+        every_byte.len().to_string().as_bytes()
+    );
+    let answer = command(&state, "probe", InvokeBody::Raw(request("bytes?n=1000", &[]))).await;
+    let InvokeResponseBody::Raw(answer) = answer.unwrap() else {
+        panic!("not raw");
+    };
+    let expected: Vec<u8> = (0..1000).map(|index| (index % 251) as u8).collect();
+    assert_eq!(frame::decode_response(answer).unwrap().body, expected);
+
+    // What is no frame is told, and the old JSON of a request is none.
+    for not_a_frame in [
+        InvokeBody::Raw(vec![1, 2, 3]),
+        InvokeBody::Raw(b"\x05\x00\x00\x00hello".to_vec()),
+        InvokeBody::Json(serde_json::json!({ "request": { "method": "GET", "uri": "/api/echo" } })),
+    ] {
+        let refused = command(&state, "probe", not_a_frame).await.unwrap_err();
+        assert!(
+            refused.contains("not read") || refused.contains("not bytes"),
+            "{refused}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn body_over_the_limit_is_an_error_and_the_backend_lives() {
+    use laplace_common_api::frame;
+    use tauri::ipc::InvokeBody;
+
+    const MB: usize = 1 << 20;
+
+    let fixture = Fixture::new("body-limit")
+        .with(|settings| settings.max_body_mb = 1)
+        .lapp_with_back("probe", MANIFEST, Some("probe"), None);
+    let state = fixture.state();
+    assert_eq!(state.lapps.max_body_len(), MB);
+    let post = |path: &str, len: usize| {
+        Request::builder()
+            .method("POST")
+            .uri(format!("/api/{path}"))
+            .body(vec![7; len])
+            .build()
+            .unwrap()
+    };
+    let too_large = |result: Result<_, HttpError>, what: &str, len: usize| match result {
+        Err(HttpError::Lapp(err @ LappError::BodyTooLarge { .. })) => {
+            let message = err.to_string();
+            assert!(
+                message.contains(&format!("The {what} of lapp 'probe' is {len} bytes long"))
+                    && message.contains(&format!("the most is {MB} bytes"))
+                    && message.contains("lapps.max_body_mb"),
+                "{message}"
+            );
+        },
+        Ok(_) => panic!("the {what} of {len} bytes is let through"),
+        Err(err) => panic!("{err}"),
+    };
+
+    // The count is of the instance: it goes on as long as the instance lives.
+    assert_eq!(request(&state, "probe", "count").await.unwrap(), "1");
+
+    // Just the most: through, both ways.
+    let response = process_http(&state, "probe", post("echo", MB)).await.unwrap();
+    assert_eq!(response.body.len(), MB);
+
+    // A request over the most does not reach the backend.
+    too_large(
+        process_http(&state, "probe", post("echo", MB + 1)).await,
+        "request body",
+        MB + 1,
+    );
+    // A response over the most is not handed to the window.
+    too_large(
+        process_http(&state, "probe", post(&format!("bytes?n={}", MB + 1), 0)).await,
+        "response body",
+        MB + 1,
+    );
+    // A message of the window, too.
+    assert!(matches!(
+        state.lapps.send_to_back("probe", vec![7; MB + 1]).await,
+        Err(LappError::BodyTooLarge { what: "message", .. })
+    ));
+    assert!(state.lapps.send_to_back("probe", vec![7; MB]).await.is_ok());
+
+    // The command refuses a frame that cannot be a body within the most before it reads it.
+    let frame = frame::encode_request(&post("echo", MB + frame::MAX_OVERHEAD + 1)).unwrap();
+    let refused = command(&state, "probe", InvokeBody::Raw(frame)).await.unwrap_err();
+    assert!(refused.contains("bytes long: the most is"), "{refused}");
+
+    // The same instance through all of that.
+    assert!(state.lapps.is_running("probe"));
+    assert_eq!(request(&state, "probe", "count").await.unwrap(), "2");
+}
+
 #[tokio::test]
 async fn update_without_changes_keeps_everything() {
     let fixture = Fixture::new("no-op").lapp("echo", MANIFEST, true, None);
@@ -3205,6 +3363,200 @@ mod measure {
             let started = Instant::now();
             request(&state, "probe", &format!("compute?n={STEPS}")).await.unwrap();
             println!("{STEPS} steps in {:?}", started.elapsed());
+        }
+    }
+
+    /// The memory of the process, in megabytes: what it has now and the most it has had since
+    /// [`reset_peak`]. Linux only; zeros elsewhere.
+    fn memory_mb() -> (u64, u64) {
+        let status = fs::read_to_string("/proc/self/status").unwrap_or_default();
+        let field = |name: &str| {
+            status
+                .lines()
+                .find_map(|line| {
+                    line.strip_prefix(name)?
+                        .trim()
+                        .strip_suffix("kB")?
+                        .trim()
+                        .parse::<u64>()
+                        .ok()
+                })
+                .unwrap_or(0)
+                / 1024
+        };
+        (field("VmRSS:"), field("VmHWM:"))
+    }
+
+    fn reset_peak() {
+        fs::write("/proc/self/clear_refs", "5").ok();
+    }
+
+    /// Runs `step` and tells what it has taken: the time, and the memory over what the process had
+    /// before it.
+    fn measured<T>(what: &str, step: impl FnOnce() -> T) -> T {
+        reset_peak();
+        let (before, _) = memory_mb();
+        let started = Instant::now();
+        let result = step();
+        let elapsed = started.elapsed();
+        let (_, peak) = memory_mb();
+        println!(
+            "    {what:<44} {elapsed:>10.1?}  +{} MB at the peak",
+            peak.saturating_sub(before)
+        );
+        result
+    }
+
+    fn bytes(len: usize) -> Vec<u8> {
+        (0..len).map(|index| (index % 251) as u8).collect()
+    }
+
+    /// What a body of 1 to 100 MB costs the host between the window and the backend: as JSON, the
+    /// way a command argument goes — Tauri reads the message into a `serde_json::Value` first —,
+    /// as a frame of bytes and as a frame in base64, and through the backend itself.
+    #[tokio::test]
+    #[ignore]
+    async fn measure_bodies() {
+        use base64::Engine as _;
+        use base64::engine::general_purpose::STANDARD;
+        use laplace_common_api::frame;
+        use laplace_common_api::http::{Response, Version};
+        use serde::Deserialize as _;
+
+        const MB: usize = 1 << 20;
+
+        // A request without a body, which most are: one format for all must not cost them.
+        {
+            const REQUESTS: u32 = 200_000;
+
+            let request = Request::get("/api/list").build().unwrap();
+            let response = Response {
+                status: StatusCode::OK,
+                version: Version::HTTP_11,
+                headers: Vec::new(),
+                body: b"[]".to_vec(),
+            };
+            let message = serde_json::to_vec(&serde_json::json!({ "request": &request })).unwrap();
+            let sent = frame::encode_request(&request).unwrap();
+
+            println!("\nno body, {REQUESTS} requests and responses");
+            let started = Instant::now();
+            for _ in 0..REQUESTS {
+                let value: serde_json::Value = serde_json::from_slice(&message).unwrap();
+                std::hint::black_box(Request::deserialize(&value["request"]).unwrap());
+                std::hint::black_box(serde_json::to_string(&response).unwrap());
+            }
+            println!("  JSON, a command argument: {:?} each", started.elapsed() / REQUESTS);
+            let started = Instant::now();
+            for _ in 0..REQUESTS {
+                std::hint::black_box(frame::decode_request(sent.clone()).unwrap());
+                std::hint::black_box(frame::encode_response(&response).unwrap());
+            }
+            println!("  frame of bytes:           {:?} each", started.elapsed() / REQUESTS);
+        }
+
+        for size in [1, 10, 32, 100] {
+            println!("\nbody of {size} MB");
+            let request = Request::builder()
+                .method("POST")
+                .uri("/api/echo")
+                .body(bytes(size * MB))
+                .build()
+                .unwrap();
+            let response = Response {
+                status: StatusCode::OK,
+                version: Version::HTTP_11,
+                headers: Vec::new(),
+                body: bytes(size * MB),
+            };
+
+            println!("  JSON, a command argument:");
+            let message = serde_json::to_vec(&serde_json::json!({ "request": &request })).unwrap();
+            println!("    the message is {} MB", message.len() / MB);
+            let read = measured("request: message -> Value -> Request", || {
+                let value: serde_json::Value = serde_json::from_slice(&message).unwrap();
+                Request::deserialize(&value["request"]).unwrap()
+            });
+            assert_eq!(read.body.len(), size * MB);
+            drop((read, message));
+            let written = measured("response: Response -> JSON", || {
+                serde_json::to_string(&response).unwrap()
+            });
+            println!("    the answer is {} MB", written.len() / MB);
+            drop(written);
+
+            println!("  frame of bytes:");
+            let sent = frame::encode_request(&request).unwrap();
+            let read = measured("request: copy of the body -> Request", || {
+                frame::decode_request(sent.clone()).unwrap()
+            });
+            assert_eq!(read.body, request.body);
+            drop(read);
+            let written = measured("response: Response -> frame", || {
+                frame::encode_response(&response).unwrap()
+            });
+            drop(written);
+
+            println!("  frame in base64, where the IPC is JSON:");
+            let message = serde_json::to_vec(&serde_json::json!({ "base64": STANDARD.encode(&sent) })).unwrap();
+            println!("    the message is {} MB", message.len() / MB);
+            let read = measured("request: message -> Value -> Request", || {
+                let value: serde_json::Value = serde_json::from_slice(&message).unwrap();
+                let frame = STANDARD.decode(value["base64"].as_str().unwrap()).unwrap();
+                frame::decode_request(frame).unwrap()
+            });
+            assert_eq!(read.body, request.body);
+            drop((read, message, sent));
+            let written = measured("response: Response -> frame -> JSON", || {
+                let frame = frame::encode_response(&response).unwrap();
+                serde_json::json!({ "base64": STANDARD.encode(frame) }).to_string()
+            });
+            drop((written, response));
+
+            // The backend: with the memory an instance has by default, and with four times that.
+            for memory_limit_mb in [LappsSettings::default().memory_limit_mb, 1024] {
+                println!("  backend, {memory_limit_mb} MB of memory:");
+                let fixture = Fixture::new("measure-bodies")
+                    .with(|settings| {
+                        settings.memory_limit_mb = memory_limit_mb;
+                        settings.max_body_mb = 128;
+                    })
+                    .lapp_with_back("probe", MANIFEST, Some("probe"), None);
+                let state = fixture.state();
+                assert!(self::request(&state, "probe", "ok").await.is_ok());
+
+                for (what, path, body) in [
+                    ("request body only (/size)", "size".to_owned(), request.body.clone()),
+                    (
+                        "response body only (/bytes)",
+                        format!("bytes?n={}", size * MB),
+                        Vec::new(),
+                    ),
+                    ("both (/echo)", "echo".to_owned(), request.body.clone()),
+                ] {
+                    let request = Request::builder()
+                        .method("POST")
+                        .uri(format!("/api/{path}"))
+                        .body(body)
+                        .build()
+                        .unwrap();
+
+                    reset_peak();
+                    let (before, _) = memory_mb();
+                    let started = Instant::now();
+                    let answer = process_http(&state, "probe", request).await;
+                    let elapsed = started.elapsed();
+                    let (_, peak) = memory_mb();
+                    let answer = match answer {
+                        Ok(response) => format!("{} bytes", response.body.len()),
+                        Err(err) => format!("FAILED: {err}"),
+                    };
+                    println!(
+                        "    {what:<44} {elapsed:>10.1?}  +{} MB at the peak  {answer}",
+                        peak.saturating_sub(before)
+                    );
+                }
+            }
         }
     }
 }

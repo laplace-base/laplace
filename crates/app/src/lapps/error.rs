@@ -71,6 +71,18 @@ pub enum LappError {
         reason: String,
     },
 
+    #[error(
+        "The {what} of lapp '{name}' is {len} bytes long: the most is {max} bytes (`lapps.max_body_mb` of the \
+         platform settings)"
+    )]
+    BodyTooLarge {
+        name: String,
+        /// What is too large: the body of a request, of a response, a message.
+        what: &'static str,
+        len: usize,
+        max: usize,
+    },
+
     #[error("Lapp '{name}' did not handle the request in {timeout_ms} ms")]
     Timeout { name: LappName, timeout_ms: u64 },
 

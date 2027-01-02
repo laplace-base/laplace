@@ -3,8 +3,9 @@
 // is the one of the original in-memory store, callbacks included; the tasks of Todo have a
 // `description` where TodoMVC has a `title`.
 
+import { request_lapp } from "/vendor/laplace/front-api.js";
+
 const LAPP = "todo";
-const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
 /**
@@ -18,12 +19,11 @@ async function call(method, action, body) {
     const request = {
         method,
         uri: `/api/${action}`,
-        version: "HTTP/1.1",
-        headers: [{ name: "content-type", value: Array.from(encoder.encode("application/json")) }],
-        body: body === undefined ? [] : Array.from(encoder.encode(JSON.stringify(body))),
+        headers: [{ name: "content-type", value: "application/json" }],
+        body: body === undefined ? undefined : JSON.stringify(body),
     };
-    const response = await window.__TAURI__.core.invoke("request_lapp", { lapp: LAPP, request });
-    const answer = JSON.parse(decoder.decode(new Uint8Array(response.body)));
+    const response = await request_lapp(LAPP, request);
+    const answer = JSON.parse(decoder.decode(response.body));
     if (answer.Error !== undefined)
         throw new Error(answer.Error);
 

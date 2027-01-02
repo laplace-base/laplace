@@ -11,3 +11,5 @@ description = "The common API of the local-first web-application platform"
 http = { workspace = true }
 http-serde = { workspace = true }
 serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }

@@ -1,11 +1,11 @@
+use laplace_front_api::body::binary_body;
 use laplace_front_api::http::Error;
 use laplace_front_api::{invoke_without_args, try_invoke, try_invoke_with_options};
 use laplace_settings::lapp::LappInfo;
 use laplace_settings::lapp::install::{InstallAction, LarInspection, RemovalInfo, Removed};
 use laplace_settings::lapp::update::{DataDirInfo, UpdateQuery};
 use serde::Serialize;
-use wasm_bindgen::closure::Closure;
-use wasm_bindgen::{JsCast, JsValue};
+use wasm_bindgen::JsValue;
 
 pub async fn get_lang() -> JsValue {
     invoke_without_args("get_lang").await
@@ -20,34 +20,6 @@ struct LangArgs<'a> {
 pub async fn set_lang(lang: &str) -> Result<(), Error> {
     try_invoke("set_lang", serde_wasm_bindgen::to_value(&LangArgs { lang })?).await?;
     Ok(())
-}
-
-/// `bytes` as the JSON body of a command: `{"base64": "…"}`.
-fn base64_body(bytes: js_sys::Uint8Array) -> JsValue {
-    use base64::Engine as _;
-
-    let encoded = base64::engine::general_purpose::STANDARD.encode(bytes.to_vec());
-    let body = js_sys::Object::new();
-    js_sys::Reflect::set(&body, &"base64".into(), &encoded.into()).ok();
-    body.into()
-}
-
-/// `content` as the body of a command: raw bytes that turn into base64 by themselves if the
-/// message of the command is sent as JSON — on Android always, elsewhere when the raw way has
-/// failed. `JSON.stringify` asks a value for its `toJSON` first, so the bytes are given one;
-/// without it they would go as an array of numbers. Sent raw, the bytes are not encoded at all.
-fn binary_body(content: &[u8]) -> Result<JsValue, Error> {
-    thread_local! {
-        static ENCODE: js_sys::Function = Closure::<dyn Fn(js_sys::Uint8Array) -> JsValue>::new(base64_body)
-            .into_js_value()
-            .unchecked_into();
-    }
-
-    let body = js_sys::Uint8Array::from(content);
-    // Bound in JavaScript, so that the bytes and their `toJSON` are collected together.
-    let to_json = ENCODE.with(|encode| encode.bind1(&JsValue::NULL, &body));
-    js_sys::Reflect::set(&body, &"toJSON".into(), &to_json)?;
-    Ok(body.into())
 }
 
 /// Hands the archive `content` of the file `file_name` to the host as the raw body of the command;

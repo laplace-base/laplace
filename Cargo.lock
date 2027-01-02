@@ -2981,6 +2981,8 @@ dependencies = [
  "http",
  "http-serde",
  "serde",
+ "serde_json",
+ "thiserror 2.0.27",
 ]
 
 [[package]]
@@ -2997,7 +2999,6 @@ dependencies = [
 name = "laplace-front"
 version = "0.1.0"
 dependencies = [
- "base64 0.23.1",
  "console_log",
  "const_format",
  "hypertext",
@@ -3024,6 +3025,7 @@ dependencies = [
 name = "laplace-front-api"
 version = "0.1.0"
 dependencies = [
+ "base64 0.23.1",
  "js-sys",
  "laplace-common-api",
  "serde",

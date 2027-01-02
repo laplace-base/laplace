@@ -41,6 +41,8 @@ pub struct LappsManager {
     /// The runtime of the lapps; there until the manager is dropped.
     runtime: Option<Runtime>,
     queue_timeout: Duration,
+    /// The most bytes of a body: `lapps.max_body_mb`.
+    max_body_len: usize,
     stop_wait: Duration,
 }
 
@@ -80,6 +82,7 @@ impl LappsManager {
             .build()
             .expect("the runtime of the lapps starts");
         let queue_timeout = Duration::from_millis(settings.queue_timeout_ms.max(1));
+        let max_body_len = usize::try_from(settings.max_body_mb.saturating_mul(1 << 20)).unwrap_or(usize::MAX);
 
         Self {
             wasm: Arc::new(BackWasm {
@@ -96,6 +99,7 @@ impl LappsManager {
             ctx: Context::new(),
             runtime: Some(runtime),
             queue_timeout,
+            max_body_len,
             stop_wait: STOP_WAIT,
         }
     }
@@ -274,9 +278,33 @@ impl LappsManager {
 
     /// Hands a request of the frontend of the lapp `name` to its backend, starting it if needed.
     pub async fn handle_http(&self, name: &str, request: Request) -> LappResult<Response> {
+        self.check_body_len(name, "request body", request.body.len())?;
         let lapp = self.existing(name)?;
         lapp.lapp().check_invoke_back()?;
-        lapp.back()?.request(request, self.queue_timeout).await
+        let response = lapp.back()?.request(request, self.queue_timeout).await?;
+        self.check_body_len(name, "response body", response.body.len())?;
+        Ok(response)
+    }
+
+    /// The most bytes a body may have: of a request to a backend, of its response, of a message of
+    /// a window.
+    pub fn max_body_len(&self) -> usize {
+        self.max_body_len
+    }
+
+    /// An error if `len` bytes are more than a body of the lapp `name` may have. A body goes into
+    /// the memory of the instance whole: one that is too large is told here instead of failing the
+    /// instance.
+    fn check_body_len(&self, name: &str, what: &'static str, len: usize) -> LappResult<()> {
+        if len > self.max_body_len {
+            return Err(LappError::BodyTooLarge {
+                name: name.to_owned(),
+                what,
+                len,
+                max: self.max_body_len,
+            });
+        }
+        Ok(())
     }
 
     /// Hands a request of the frontend of the lapp `caller` to the backend of the lapp `target`. Both
@@ -285,6 +313,7 @@ impl LappsManager {
     ///
     /// The actor of the caller takes no part: the request waits in the queue of the target only.
     pub async fn request_lapp(&self, caller: &str, requested: &str, request: Request) -> LappResult<Response> {
+        self.check_body_len(requested, "request body", request.body.len())?;
         let caller_lapp = self.existing(caller)?.lapp().clone();
         let caller = caller_lapp.name();
 
@@ -349,7 +378,9 @@ impl LappsManager {
             name: CALLER_HEADER.into(),
             value: caller.to_string().into(),
         });
-        target_entry.back()?.request(request, self.queue_timeout).await
+        let response = target_entry.back()?.request(request, self.queue_timeout).await?;
+        self.check_body_len(requested, "response body", response.body.len())?;
+        Ok(response)
     }
 
     /// Subscribes the window of the lapp `name` to the messages of its backend, instead of the
@@ -363,6 +394,7 @@ impl LappsManager {
 
     /// Hands a message of the frontend of the lapp `name` to `on-message` of its backend.
     pub async fn send_to_back(&self, name: &str, message: Vec<u8>) -> LappResult<()> {
+        self.check_body_len(name, "message", message.len())?;
         let lapp = self.existing(name)?;
         lapp.lapp().check_invoke_back()?;
         lapp.back()?.send_front(message, self.queue_timeout).await

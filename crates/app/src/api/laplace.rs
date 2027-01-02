@@ -116,34 +116,6 @@ pub fn data_dir_info(
 /// The header of `inspect_lar` with the percent-encoded name of the archive file.
 pub const FILE_NAME_HEADER: &str = "x-file-name";
 
-/// The key of the JSON body of a command with its bytes in base64.
-pub const BASE64_BODY_KEY: &str = "base64";
-
-/// The bytes of the body of a command. Not every IPC carries a raw body — on Android none does —
-/// and the message of the webview is then JSON: the bytes of the launcher turn into
-/// `{"base64": "…"}` in it. An array of numbers, which is what a `Uint8Array` becomes in that JSON
-/// by itself, is taken too.
-fn body_bytes(body: &tauri::ipc::InvokeBody) -> Result<Vec<u8>, String> {
-    use base64::Engine as _;
-    use serde::Deserialize as _;
-
-    const NOT_BYTES_MESSAGE: &str = "The body of the command is not bytes";
-
-    match body {
-        tauri::ipc::InvokeBody::Raw(bytes) => Ok(bytes.clone()),
-        tauri::ipc::InvokeBody::Json(value) => match value.get(BASE64_BODY_KEY) {
-            Some(encoded) => base64::engine::general_purpose::STANDARD
-                .decode(
-                    encoded
-                        .as_str()
-                        .ok_or_else(|| format!("{NOT_BYTES_MESSAGE}: base64 is not a string"))?,
-                )
-                .map_err(|err| format!("{NOT_BYTES_MESSAGE}: {err}")),
-            None => Vec::<u8>::deserialize(value).map_err(|err| format!("{NOT_BYTES_MESSAGE}: {err}")),
-        },
-    }
-}
-
 /// Reads and checks a lapp archive — the raw body of the command, the file the user has chosen in
 /// the launcher — tells what it is and what can be done with it, and keeps it for `install_lar`.
 #[tauri::command]
@@ -153,7 +125,7 @@ pub async fn inspect_lar(
     request: tauri::ipc::Request<'_>,
 ) -> Result<LarInspection, String> {
     require_launcher(webview_window.label(), "inspect_lar").map_err(reject)?;
-    let content = body_bytes(request.body()).map_err(reject)?;
+    let content = super::body::bytes(request.body()).map_err(reject)?;
     let file_name = request
         .headers()
         .get(FILE_NAME_HEADER)
@@ -587,36 +559,6 @@ fn raise(_window: &tauri::WebviewWindow, name: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn body_is_bytes_raw_or_as_json_numbers() {
-        use tauri::ipc::InvokeBody;
-
-        assert_eq!(body_bytes(&InvokeBody::Raw(vec![1, 2, 255])), Ok(vec![1, 2, 255]));
-        assert_eq!(
-            body_bytes(&InvokeBody::Json(serde_json::json!([1, 2, 255]))),
-            Ok(vec![1, 2, 255])
-        );
-        assert_eq!(body_bytes(&InvokeBody::Json(serde_json::json!([]))), Ok(Vec::new()));
-        assert_eq!(
-            body_bytes(&InvokeBody::Json(serde_json::json!({ "base64": "AQL/" }))),
-            Ok(vec![1, 2, 255])
-        );
-        assert_eq!(
-            body_bytes(&InvokeBody::Json(serde_json::json!({ "base64": "" }))),
-            Ok(Vec::new())
-        );
-
-        for not_bytes in [
-            serde_json::json!({ "a": 1 }),
-            serde_json::json!([1, 256]),
-            serde_json::json!("lar"),
-            serde_json::json!({ "base64": "not base64!" }),
-            serde_json::json!({ "base64": 1 }),
-        ] {
-            assert!(body_bytes(&InvokeBody::Json(not_bytes.clone())).is_err(), "{not_bytes}");
-        }
-    }
 
     #[test]
     fn only_the_launcher_window_passes() {

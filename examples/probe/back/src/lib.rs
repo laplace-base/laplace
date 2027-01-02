@@ -12,6 +12,8 @@
 //! - writes `/<file>` of its data directory on /write/<file>, reads it on /read/<file>
 //! - sends `<method>` (GET by default) to `<url>` on /fetch?url=<url>&method=<method> and tells the status and the body
 //!   of the answer
+//! - answers with the body of the request on /echo, with its length on /size, with `<n>` bytes on /bytes?n=<n> — the
+//!   byte `i` is `i % 251`
 //! - pushes `pushed` to its window on /push and tells how it went; sends a message of the window back as `echo:
 //!   <message>`
 
@@ -61,6 +63,20 @@ impl Lapp for Probe {
     }
 
     fn handle(request: Request<Vec<u8>>) -> Response<Vec<u8>> {
+        // The bodies that are bytes, not texts.
+        match api_path(request.uri().path()) {
+            Some("/echo") => return Response::new(request.into_body()),
+            Some("/bytes") => {
+                let len: usize = request
+                    .uri()
+                    .query()
+                    .and_then(|query| query.strip_prefix("n=")?.parse().ok())
+                    .unwrap_or(0);
+                return Response::new((0..len).map(|index| (index % 251) as u8).collect());
+            },
+            _ => {},
+        }
+
         let body = match api_path(request.uri().path()) {
             Some("/loop") =>
             {
@@ -92,6 +108,7 @@ impl Lapp for Probe {
                 }
                 value.to_string()
             },
+            Some("/size") => request.body().len().to_string(),
             Some("/count") => (COUNT.fetch_add(1, Ordering::Relaxed) + 1).to_string(),
             Some("/alloc") => {
                 let memory = vec![1u8; 1 << 30];

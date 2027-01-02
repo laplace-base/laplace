@@ -53,6 +53,20 @@
         </section>
 
         <section>
+            <h2>Bodies</h2>
+            <p class="note">
+                A body of so many megabytes goes to the backend and back as bytes and is checked byte by byte;
+                one over <code>lapps.max_body_mb</code> is refused.
+            </p>
+            <div class="row">
+                <input id="megabytes" type="number" min="0" step="any" value="10" aria-label="megabytes" />
+                <button data-body="echo">send and get back</button>
+                <button data-body="size">send</button>
+                <button data-body="bytes">get</button>
+            </div>
+        </section>
+
+        <section>
             <h2>Channel</h2>
             <div class="row">
                 <button data-path="push">push from the backend</button>

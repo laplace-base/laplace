@@ -1,10 +1,12 @@
-use laplace_common_api::http;
+use laplace_common_api::{frame, http};
+use tauri::ipc::{InvokeBody, InvokeResponseBody};
 use tauri::{AppHandle, Manager as _};
 use thiserror::Error;
 use wasmtime::component::bindgen;
 
 pub use self::exports::laplace::lapp::types::{Header, Method, Request, Response, Uri};
 use crate::State;
+use crate::api::body::{self, Carrier};
 use crate::lapps::LappError;
 
 bindgen!({
@@ -125,8 +127,33 @@ pub enum HttpError {
     },
 }
 
+/// The header of `request_lapp` with the percent-encoded name of the lapp the request is for.
+pub const LAPP_HEADER: &str = "x-lapp-name";
+
+/// The request of a command: a frame of bytes (`laplace_common_api::frame`) that is its body, raw
+/// or in base64, and the way the answer goes back. A body of the request over `max_body_len` is
+/// refused before it is copied.
+pub fn read_request(body: &InvokeBody, max_body_len: usize) -> Result<(http::Request, Carrier), String> {
+    let frame = body::bytes_within(body, max_body_len.saturating_add(frame::MAX_OVERHEAD))?;
+    let request = frame::decode_request(frame).map_err(|err| format!("The request is not read: {err}"))?;
+    Ok((request, Carrier::of(body)))
+}
+
+/// The answer of a command with `response`: its frame, the way the request has come.
+pub fn write_response(response: &http::Response, carrier: Carrier) -> Result<InvokeResponseBody, String> {
+    let frame = frame::encode_response(response).map_err(|err| format!("The response is not sent: {err}"))?;
+    Ok(carrier.answer(frame))
+}
+
+fn reject(err: impl ToString) -> String {
+    let message = err.to_string();
+    log::error!("{message}");
+    message
+}
+
 /// Hands the request of a lapp frontend to the backend of the same lapp — the one named by the
-/// label of the calling window.
+/// label of the calling window. The request is the body of the command and the response is its
+/// answer, both as frames of bytes: no body goes as JSON.
 ///
 /// A lapp that is not registered, may not be called or fails to handle the request is reported by
 /// an error, which rejects the `invoke` promise of the frontend.
@@ -134,27 +161,51 @@ pub enum HttpError {
 pub async fn handle_http(
     app: AppHandle,
     webview_window: tauri::WebviewWindow,
-    request: http::Request,
-) -> Result<http::Response, String> {
-    process_http(&app.state::<State>(), webview_window.label(), request)
+    request: tauri::ipc::Request<'_>,
+) -> Result<tauri::ipc::Response, String> {
+    let state = app.state::<State>();
+    let (request, carrier) = read_request(request.body(), state.lapps.max_body_len()).map_err(reject)?;
+    let response = process_http(&state, webview_window.label(), request)
         .await
-        .map_err(|err| err.to_string())
-        .inspect_err(|err| log::error!("{err}"))
+        .map_err(reject)?;
+
+    write_response(&response, carrier)
+        .map(tauri::ipc::Response::new)
+        .map_err(reject)
 }
 
-/// Hands a request of the calling window to the backend of the lapp `lapp` of its manifest — the one
-/// the user has bound it to, or the one of that name — if both lapps agree.
+/// Hands a request of the calling window to the backend of the lapp of its manifest that the
+/// [`LAPP_HEADER`] of the command names — the one the user has bound it to, or the one of that
+/// name — if both lapps agree. The request and the response go as in [`handle_http`].
 #[tauri::command]
 pub async fn request_lapp(
     app: AppHandle,
     webview_window: tauri::WebviewWindow,
-    lapp: String,
-    request: http::Request,
-) -> Result<http::Response, String> {
-    process_lapp_request(&app.state::<State>(), webview_window.label(), &lapp, request)
+    request: tauri::ipc::Request<'_>,
+) -> Result<tauri::ipc::Response, String> {
+    let state = app.state::<State>();
+    let lapp = request
+        .headers()
+        .get(LAPP_HEADER)
+        .and_then(|name| name.to_str().ok())
+        .map(|name| {
+            percent_encoding::percent_decode_str(name)
+                .decode_utf8_lossy()
+                .into_owned()
+        })
+        .ok_or_else(|| {
+            reject(format!(
+                "The command has no '{LAPP_HEADER}' header: the lapp is not named"
+            ))
+        })?;
+    let (request, carrier) = read_request(request.body(), state.lapps.max_body_len()).map_err(reject)?;
+    let response = process_lapp_request(&state, webview_window.label(), &lapp, request)
         .await
-        .map_err(|err| err.to_string())
-        .inspect_err(|err| log::error!("{err}"))
+        .map_err(reject)?;
+
+    write_response(&response, carrier)
+        .map(tauri::ipc::Response::new)
+        .map_err(reject)
 }
 
 pub async fn process_http(state: &State, lapp_name: &str, request: http::Request) -> Result<http::Response, HttpError> {

@@ -2,10 +2,10 @@
 //! and sends its own to the backend (`Lapp::on_message` of the back SDK).
 
 use js_sys::{Function, Object, Reflect, Uint8Array};
-use serde::Serialize;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::{Closure, wasm_bindgen};
 
+use crate::body::binary_body;
 use crate::http::Error;
 use crate::try_invoke;
 
@@ -41,15 +41,9 @@ pub async fn subscribe(mut on_message: impl FnMut(Uint8Array) + 'static) -> Resu
     Ok(())
 }
 
-#[derive(Serialize)]
-struct SendArgs<'a> {
-    message: &'a [u8],
-}
-
-/// Sends `message` to the backend of the lapp.
+/// Sends `message` to the backend of the lapp: the body of the command, as bytes.
 pub async fn send(message: &[u8]) -> Result<(), Error> {
-    let args = serde_wasm_bindgen::to_value(&SendArgs { message })?;
-    try_invoke("send_to_back", args).await?;
+    try_invoke("send_to_back", binary_body(message)?).await?;
 
     Ok(())
 }

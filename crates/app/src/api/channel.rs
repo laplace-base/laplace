@@ -24,10 +24,18 @@ pub fn subscribe(app: AppHandle, webview_window: WebviewWindow, channel: Channel
         .inspect_err(|err| log::error!("{err}"))
 }
 
-/// Hands a message of the calling window to its backend.
+/// Hands a message of the calling window to its backend: the body of the command, as bytes.
 #[tauri::command]
-pub async fn send_to_back(app: AppHandle, webview_window: WebviewWindow, message: Vec<u8>) -> Result<(), String> {
-    app.state::<State>()
+pub async fn send_to_back(
+    app: AppHandle,
+    webview_window: WebviewWindow,
+    request: tauri::ipc::Request<'_>,
+) -> Result<(), String> {
+    let state = app.state::<State>();
+    let message = super::body::bytes_within(request.body(), state.lapps.max_body_len())
+        .inspect_err(|err| log::error!("{err}"))?;
+
+    state
         .lapps
         .send_to_back(webview_window.label(), message)
         .await

@@ -103,6 +103,10 @@ pub struct LappsSettings {
     pub runtime_threads: Option<usize>,
     /// How long a request waits for the backend of its lapp to get to it.
     pub queue_timeout_ms: u64,
+    /// The largest body of a request to a lapp backend and of its response, and the largest
+    /// message of a window to its backend. A body goes into the memory of the instance whole, so
+    /// the limit is well under `memory_limit_mb`.
+    pub max_body_mb: u64,
 }
 
 /// The worker threads of the runtime of the lapps when `lapps.runtime_threads` is not set, by the
@@ -134,6 +138,7 @@ impl LappsSettings {
                 self.runtime_threads.is_none_or(|threads| threads > 0),
             ),
             ("queue_timeout_ms", self.queue_timeout_ms > 0),
+            ("max_body_mb", self.max_body_mb > 0),
         ];
 
         match positive.into_iter().find(|(_, positive)| !positive) {
@@ -154,6 +159,7 @@ impl Default for LappsSettings {
             memory_limit_mb: 256,
             runtime_threads: None,
             queue_timeout_ms: 10_000,
+            max_body_mb: 64,
         }
     }
 }
@@ -216,6 +222,10 @@ mod tests {
             },
             LappsSettings {
                 queue_timeout_ms: 0,
+                ..Default::default()
+            },
+            LappsSettings {
+                max_body_mb: 0,
                 ..Default::default()
             },
         ] {
