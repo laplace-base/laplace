@@ -2409,6 +2409,62 @@ mod tests {
     }
 
     #[test]
+    fn microphone_and_camera_are_given_only_as_the_manifest_asks_for_them() {
+        for (permission, name, other) in [
+            (FrontPermission::Microphone, "microphone", FrontPermission::Camera),
+            (FrontPermission::Camera, "camera", FrontPermission::Microphone),
+        ] {
+            assert_eq!(permission.as_str(), name);
+            assert!(!permission.is_implicit());
+
+            let manifest: LappManifestSettings = toml::from_str(&format!(
+                "[application]\n[required.permissions]\nfront = [\"{name}\"]\n"
+            ))
+            .unwrap();
+            assert_eq!(manifest.required.permissions.front, [permission]);
+            let mut user = LappUserSettings::new(&manifest);
+            let effective = |user: &LappUserSettings, manifest: &LappManifestSettings| {
+                user.effective_permissions(manifest).front.contains(&permission)
+            };
+
+            // Not given by the manifest alone.
+            assert!(!user.is_front_allowed(permission) && !effective(&user, &manifest));
+
+            // Applied, and unchanged when asked again; the file says it.
+            let allow = UpdateQuery::new("test").allow_permission(permission);
+            assert_eq!(user.apply(allow.clone(), &manifest).unwrap(), allow);
+            assert!(effective(&user, &manifest));
+            assert!(!user.apply(allow.clone(), &manifest).unwrap().is_applied());
+            let saved = toml::to_string(&user).unwrap();
+            assert!(saved.contains(&format!("\"{name}\"")), "{saved}");
+            let read: LappUserSettings = toml::from_str(&saved).unwrap();
+            assert!(read.is_front_allowed(permission));
+
+            // One device is not the other: that one is refused, the manifest does not ask for it.
+            assert!(
+                user.clone()
+                    .apply(UpdateQuery::new("test").allow_permission(other), &manifest)
+                    .is_err()
+            );
+            assert!(!user.effective_permissions(&manifest).front.contains(&other));
+
+            // Given, but the manifest asks for it no more: not in effect.
+            assert!(!effective(&user, &lapp_settings(&[], &[])));
+
+            let deny = UpdateQuery::new("test").deny_permission(permission);
+            assert_eq!(user.apply(deny.clone(), &manifest).unwrap(), deny);
+            assert!(!effective(&user, &manifest));
+            assert!(!user.apply(deny, &manifest).unwrap().is_applied());
+
+            // Refused to a lapp whose manifest does not ask for it.
+            let manifest = lapp_settings(&[], &[]);
+            let mut other = LappUserSettings::new(&manifest);
+            assert!(other.apply(allow, &manifest).is_err());
+            assert!(!other.is_front_allowed(permission));
+        }
+    }
+
+    #[test]
     fn apply_update() {
         let manifest = lapp_settings(&[FrontPermission::InvokeBack], &[BackPermission::Database]);
         let mut user = LappUserSettings::new(&manifest);

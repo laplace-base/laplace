@@ -225,20 +225,33 @@ impl Lapp {
     /// Read on every link, so a change of the decisions needs neither a stop nor a reload.
     pub fn check_open_links(&self) -> LappResult<bool> {
         let user_settings = self.user_settings_read();
+        self.check_front(&user_settings, FrontPermission::OpenLinks)?;
+        Ok(user_settings.application.confirm_links)
+    }
+
+    /// An error if the window of the lapp is not given the device of `permission` — `microphone`,
+    /// `camera`: the lapp is disabled or its frontend has not the permission. Read on every request
+    /// of the window.
+    pub fn check_device(&self, permission: FrontPermission) -> LappResult<()> {
+        self.check_front(&self.user_settings_read(), permission)
+    }
+
+    /// An error unless the lapp is enabled and `permission` of its frontend is in effect.
+    fn check_front(&self, user_settings: &LappUserSettings, permission: FrontPermission) -> LappResult<()> {
         if !user_settings.enabled() {
             return Err(LappError::NotEnabled(self.name()));
         }
         if !user_settings
             .effective_permissions(&self.manifest_settings)
             .front
-            .contains(&FrontPermission::OpenLinks)
+            .contains(&permission)
         {
             return Err(LappError::PermissionDenied {
                 name: self.name(),
-                permission: FrontPermission::OpenLinks.into(),
+                permission: permission.into(),
             });
         }
-        Ok(user_settings.application.confirm_links)
+        Ok(())
     }
 
     /// The deadline of a call of the backend, if the user has set one.

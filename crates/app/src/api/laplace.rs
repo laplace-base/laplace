@@ -519,6 +519,9 @@ pub async fn open_lapp(
         .build()
         .map_err(|err| reject(format!("Failed to open the window of lapp '{name}': {err}")))?;
 
+    #[cfg(target_os = "linux")]
+    enable_media_stream(&window, name);
+
     cfg_select! {
         target_os = "android" => drop(window),
         _ => {
@@ -545,6 +548,21 @@ pub async fn open_lapp(
     }
 
     Ok(())
+}
+
+/// WebKitGTK has no `navigator.mediaDevices` until it is told to; what the window gets through it
+/// is decided on every request (`devices`).
+#[cfg(target_os = "linux")]
+fn enable_media_stream(window: &WebviewWindow, name: &str) {
+    use webkit2gtk::{SettingsExt as _, WebViewExt as _};
+
+    window
+        .with_webview(|webview| {
+            if let Some(settings) = webview.inner().settings() {
+                settings.set_enable_media_stream(true);
+            }
+        })
+        .unwrap_or_else(|err| log::warn!("The window of lapp '{name}' has no media devices: {err}"));
 }
 
 /// Brings the window that is already open back in front of the user.

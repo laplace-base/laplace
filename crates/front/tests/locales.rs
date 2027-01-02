@@ -127,8 +127,16 @@ fn every_permission_has_a_label() {
     use FrontPermission as F;
 
     let keys = english();
-    let front =
-        [F::InvokeBack, F::Http, F::Websocket, F::LappsOutgoing].map(|p| format!("permissions.front.{}", p.as_str()));
+    let front = [
+        F::InvokeBack,
+        F::Http,
+        F::Websocket,
+        F::LappsOutgoing,
+        F::OpenLinks,
+        F::Microphone,
+        F::Camera,
+    ]
+    .map(|p| format!("permissions.front.{}", p.as_str()));
     let back = [
         B::FileRead,
         B::FileWrite,

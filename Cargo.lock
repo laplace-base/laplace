@@ -2961,6 +2961,7 @@ dependencies = [
  "wasmtime",
  "wasmtime-wasi",
  "wasmtime-wasi-http",
+ "webkit2gtk",
 ]
 
 [[package]]

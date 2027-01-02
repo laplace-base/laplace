@@ -777,6 +777,67 @@ fn asking_before_a_link_is_decided_with_the_permission_to_open_links() {
 }
 
 #[test]
+fn microphone_and_camera_are_permissions_of_the_frontend() {
+    let front = |lapp: &LappInfo| {
+        html(settings::section(
+            lapp,
+            &[],
+            Section::Permissions(LappSide::Front),
+            false,
+        ))
+    };
+    let switch = |html: &str, label: &str| {
+        let at = html.find(label)?;
+        let start = html[..at].rfind("<input")?;
+        Some(html[start..at].contains(" checked"))
+    };
+
+    for (permission, label) in [
+        (FrontPermission::Microphone, "Record from the microphone"),
+        (FrontPermission::Camera, "Record from the camera"),
+    ] {
+        let name = permission.as_str();
+
+        // A lapp that does not ask for it has no such switch.
+        assert_eq!(switch(&front(&lapp_of("full", FULL_MANIFEST)), label), None);
+
+        let mut lapp = lapp_of(
+            "media",
+            &format!("[application]\n[required.permissions]\nfront = [\"{name}\"]\n"),
+        );
+        let asked = front(&lapp);
+        assert_eq!(switch(&asked, label), Some(false), "{asked}");
+        let change = control(&asked, "permission", name);
+        assert_eq!(
+            settings::query("media", &checked(change.clone())).unwrap(),
+            UpdateQuery::new("media").allow_permission(permission)
+        );
+        assert_eq!(
+            settings::query("media", &change).unwrap(),
+            UpdateQuery::new("media").deny_permission(permission)
+        );
+
+        lapp.user_settings.allow_front(permission);
+        let given = front(&lapp);
+        assert_eq!(switch(&given, label), Some(true), "{given}");
+        assert!(!given.contains("not in effect"), "{given}");
+
+        // Given, but the manifest asks for it no more: not in effect, to be taken back.
+        let mut beyond = lapp_of("media", "[application]\n");
+        beyond.user_settings.allow_front(permission);
+        let beyond = front(&beyond);
+        assert!(beyond.contains(label) && beyond.contains("not in effect"), "{beyond}");
+    }
+
+    // One permission does not show the switch of the other.
+    let voice = front(&lapp_of(
+        "voice",
+        "[application]\n[required.permissions]\nfront = [\"microphone\"]\n",
+    ));
+    assert_eq!(switch(&voice, "Record from the camera"), None, "{voice}");
+}
+
+#[test]
 fn decisions_beyond_the_manifest_are_told_as_not_in_effect_and_can_be_taken_back() {
     let mut lapp = lapp_of("full", FULL_MANIFEST);
     lapp.user_settings.allow_front(FrontPermission::Websocket);

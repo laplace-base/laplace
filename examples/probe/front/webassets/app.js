@@ -61,6 +61,49 @@ async function subscribe() {
     }
 }
 
+/** The highest absolute sample of `ms` milliseconds of the sound of `stream`: 0 is silence, 1 the loudest. */
+async function peak(stream, ms) {
+    const context = new AudioContext();
+    try {
+        await context.resume();
+        const analyser = context.createAnalyser();
+        context.createMediaStreamSource(stream).connect(analyser);
+        const samples = new Float32Array(analyser.fftSize);
+        const end = performance.now() + ms;
+        let peak = 0;
+        while (performance.now() < end) {
+            await new Promise((resolve) => setTimeout(resolve, 40));
+            analyser.getFloatTimeDomainData(samples);
+            for (const sample of samples) peak = Math.max(peak, Math.abs(sample));
+        }
+        return peak;
+    } finally {
+        await context.close();
+    }
+}
+
+/** Asks the webview for the devices of `constraints`: the tracks it gives, or the error of the refusal. */
+async function capture(title, constraints) {
+    const done = line(title);
+    try {
+        if (!navigator.mediaDevices) throw new Error("the window has no navigator.mediaDevices");
+        const stream = await navigator.mediaDevices.getUserMedia(constraints);
+        try {
+            const tracks = stream.getTracks().map((track) => `${track.kind} '${track.label}'`);
+            if (constraints.audio) tracks.push(`peak ${(await peak(stream, 2000)).toFixed(3)}`);
+            done("ok", tracks.join(", "));
+        } finally {
+            for (const track of stream.getTracks()) track.stop();
+        }
+    } catch (err) {
+        done("error", `${err.name}: ${err.message}`);
+    }
+}
+
+const devices = { microphone: { audio: true }, camera: { video: true }, both: { audio: true, video: true } };
+for (const [id, constraints] of Object.entries(devices))
+    document.getElementById(id).addEventListener("click", () => capture(id, constraints));
+
 for (const button of document.querySelectorAll("button[data-path]"))
     button.addEventListener("click", () => request(path(button.dataset.path)));
 document.getElementById("send").addEventListener("click", () => send(document.getElementById("message").value));

@@ -17,6 +17,7 @@ pub mod api;
 pub mod assets;
 pub mod csp;
 pub mod database;
+pub mod devices;
 pub mod front;
 pub mod i18n;
 pub mod lang;
@@ -348,6 +349,10 @@ fn start(lang: Lang, lapps: LappsManager, assets: FsStoredAssets) {
                 .build(),
         )
         .manage(state)
+        // Every window: the launcher and the cleaning ones get nothing.
+        .on_permission_request(|webview, kind| {
+            devices::respond(&webview.app_handle().state::<State>(), webview.label(), kind)
+        })
         .invoke_handler(tauri::generate_handler![
             api::laplace::get_lang,
             api::laplace::set_lang,

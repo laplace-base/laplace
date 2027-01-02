@@ -4,7 +4,7 @@ title = "Probe"
 description = "A test backend, with a window of buttons to drive it by hand"
 
 [required.permissions]
-front = ["invoke_back"]
+front = ["invoke_back", "microphone", "camera"]
 back = ["file_read", "file_write", "http", "database"]
 
 # The hosts to fetch from are the user's to name.

@@ -50,6 +50,8 @@
 "permissions.front.websocket" = "WebSocket к хостам ниже"
 "permissions.front.lapps_outgoing" = "Запросы к другим лаппам"
 "permissions.front.open_links" = "Открывать ссылки в браузере"
+"permissions.front.microphone" = "Записывать с микрофона"
+"permissions.front.camera" = "Снимать с камеры"
 "permissions.back.file_read" = "Читать свой каталог данных"
 "permissions.back.file_write" = "Писать в свой каталог данных"
 "permissions.back.http" = "HTTP к хостам ниже"

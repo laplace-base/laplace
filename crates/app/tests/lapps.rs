@@ -381,6 +381,150 @@ front = ["invoke_back", "open_links"]
 }
 
 #[tokio::test]
+async fn a_device_is_given_only_to_a_lapp_with_its_permission() {
+    use laplace_lib::devices::{self, Refusal};
+    use tauri::webview::{PermissionKind, PermissionResponse};
+
+    const MEDIA_MANIFEST: &str = r#"
+[application]
+title = "Media"
+
+[required.permissions]
+front = ["invoke_back", "microphone", "camera"]
+"#;
+    const VOICE_MANIFEST: &str = r#"
+[application]
+title = "Voice"
+
+[required.permissions]
+front = ["invoke_back", "microphone"]
+"#;
+    let fixture = Fixture::new("devices")
+        .lapp("media", MEDIA_MANIFEST, true, None)
+        .lapp("voice", VOICE_MANIFEST, true, None)
+        .lapp("echo", MANIFEST, true, None);
+    let state = fixture.state();
+    let decide = |label: &str, kind| devices::decide(&state.lapps, label, kind);
+    let denied = |label: &str, kind, permission: FrontPermission| {
+        matches!(
+            decide(label, kind),
+            Err(Refusal::Lapp(LappError::PermissionDenied { permission: lacked, .. }))
+                if lacked == permission.into()
+        )
+    };
+    let devices = [
+        (PermissionKind::Microphone, FrontPermission::Microphone),
+        (PermissionKind::Camera, FrontPermission::Camera),
+    ];
+
+    // Not given by the manifest alone.
+    for (kind, permission) in devices {
+        assert!(denied("media", kind, permission), "{kind:?}");
+        assert_eq!(devices::respond(&state, "media", kind), PermissionResponse::Deny);
+    }
+
+    // The microphone is given: on the next request, the running backend is not stopped for it, and
+    // the camera is still not given — each device by its own permission.
+    assert!(get(&state, "media").await.is_ok());
+    let allow = UpdateQuery::new("media").allow_permission(FrontPermission::Microphone);
+    assert_eq!(state.lapps.update_lapp(allow.clone()).await.unwrap().1, allow);
+    assert!(state.lapps.is_running("media"));
+    assert_eq!(
+        decide("media", PermissionKind::Microphone).unwrap(),
+        FrontPermission::Microphone
+    );
+    assert_eq!(
+        devices::respond(&state, "media", PermissionKind::Microphone),
+        PermissionResponse::Allow
+    );
+    assert!(denied("media", PermissionKind::Camera, FrontPermission::Camera));
+    assert_eq!(
+        devices::respond(&state, "media", PermissionKind::Camera),
+        PermissionResponse::Deny
+    );
+
+    // The camera is given too.
+    let allow = UpdateQuery::new("media").allow_permission(FrontPermission::Camera);
+    assert_eq!(state.lapps.update_lapp(allow.clone()).await.unwrap().1, allow);
+    assert!(state.lapps.is_running("media"));
+    for (kind, permission) in devices {
+        assert_eq!(decide("media", kind).unwrap(), permission);
+        assert_eq!(devices::respond(&state, "media", kind), PermissionResponse::Allow);
+    }
+
+    // Nothing but the microphone and the camera, with the permissions too.
+    for kind in [
+        PermissionKind::DisplayCapture,
+        PermissionKind::Geolocation,
+        PermissionKind::Notifications,
+        PermissionKind::ClipboardRead,
+        PermissionKind::Other,
+    ] {
+        assert!(matches!(decide("media", kind), Err(Refusal::Kind)), "{kind:?}");
+        assert_eq!(
+            devices::respond(&state, "media", kind),
+            PermissionResponse::Deny,
+            "{kind:?}"
+        );
+    }
+    // Locking the pointer is left to the webview, as it was.
+    assert_eq!(
+        devices::respond(&state, "media", PermissionKind::PointerLock),
+        PermissionResponse::Default
+    );
+
+    // The launcher and a window that is no lapp get nothing.
+    for label in ["laplace", "clean:media", "gone"] {
+        for (kind, _) in devices {
+            assert!(matches!(decide(label, kind), Err(Refusal::NotLapp)), "{label}");
+            assert_eq!(devices::respond(&state, label, kind), PermissionResponse::Deny);
+        }
+    }
+
+    // A lapp is not given the permission its manifest does not ask for: the camera of a lapp that
+    // asks for the microphone, either of a lapp that asks for none.
+    for (name, permission) in [
+        ("voice", FrontPermission::Camera),
+        ("echo", FrontPermission::Microphone),
+        ("echo", FrontPermission::Camera),
+    ] {
+        let beyond = UpdateQuery::new(name).allow_permission(permission);
+        assert!(
+            matches!(state.lapps.update_lapp(beyond).await, Err(LappError::Refused { .. })),
+            "{name} {permission:?}"
+        );
+    }
+    assert!(denied("voice", PermissionKind::Camera, FrontPermission::Camera));
+    assert!(denied("echo", PermissionKind::Microphone, FrontPermission::Microphone));
+
+    // A disabled lapp gets nothing.
+    state
+        .lapps
+        .update_lapp(UpdateQuery::new("media").enabled(false))
+        .await
+        .unwrap();
+    for (kind, _) in devices {
+        assert!(matches!(
+            decide("media", kind),
+            Err(Refusal::Lapp(LappError::NotEnabled(_)))
+        ));
+    }
+    state
+        .lapps
+        .update_lapp(UpdateQuery::new("media").enabled(true))
+        .await
+        .unwrap();
+
+    // Taken back: denied on the next request, the backend still not stopped for it.
+    assert!(get(&state, "media").await.is_ok());
+    for (kind, permission) in devices {
+        let deny = UpdateQuery::new("media").deny_permission(permission);
+        assert_eq!(state.lapps.update_lapp(deny.clone()).await.unwrap().1, deny);
+        assert!(state.lapps.is_running("media") && denied("media", kind, permission));
+    }
+}
+
+#[tokio::test]
 async fn update_without_changes_keeps_everything() {
     let fixture = Fixture::new("no-op").lapp("echo", MANIFEST, true, None);
     let state = fixture.state();

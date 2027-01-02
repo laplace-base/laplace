@@ -34,7 +34,7 @@ Installing lapps: `crates/app/src/lapps/install.rs` (`inspect_lar`/`install_lar`
 | `crates/front-api` | `laplace-front-api` | wasm-side bindings to `window.__TAURI__.core.invoke` |
 | `crates/back-api` | `laplace-back-api` | SDK of lapp backs: `wit_bindgen::generate!` bindings, trait `Lapp` + `export!`, WIT ↔ `http` conversion, `Router` |
 | `examples/echo/{back,front}` | `echo-back`, `echo-front` | Reference lapp |
-| `examples/probe/{back,front}` | `probe-back` | Test-only back the host tests drive (loop, sleep, endless query, computing, out of memory, `init` — failing or slow by the last run version —, output, panic, files, outgoing HTTP via `/fetch?url=…`, push via `/push` and `on_message`) |
+| `examples/probe/{back,front}` | `probe-back` | Test-only back the host tests drive (loop, sleep, endless query, computing, out of memory, `init` — failing or slow by the last run version —, output, panic, files, outgoing HTTP via `/fetch?url=…`, push via `/push` and `on_message`); its window of buttons also asks the webview for the microphone and the camera |
 | `examples/todo/{back,front,common}` | `todo-back`, `todo-front`, `todo-common` | Todo lapp (TodoMVC): tasks in the lapp database (`laplace_back_api::database`); the front hands every htmx action to its wasm `router`, which calls the back and renders `#todo` anew; the host tests run the back |
 | `examples/notes/{back,front,common}` | `notes-back`, `notes-front`, `notes-common` | Notes lapp: markdown files `<name>.md` in the lapp data directory (`file_read`/`file_write`, `std::fs` on `/`); the front renders markdown with `pulldown-cmark`, HTML in notes shown as text; the host tests run the back |
 | `examples/todomvc/front` | — | TodoMVC in vanilla JS (`tastejs/todomvc` `javascript-es6`), a frontend only: `store.js` reaches the todo back through `request_lapp`; deployed by `cargo make todomvc` (`static-front`: web assets and manifest, no Rust); see its README for the user decisions both lapps need |
@@ -323,6 +323,17 @@ need its own way to unpack the bundle.
   front: no lock to give a text, a new language needs a restart); pass the
   language to `t!` explicitly (`locale = &state.lang.get()`), add a host string to the launcher
   locale files. What both halves share is `laplace-i18n`; each only gets the files its own way.
+- Devices (`crates/app/src/devices.rs`): whatever a window asks the webview for goes through one
+  handler of all the windows (`Builder::on_permission_request` → `devices::respond`). Only the
+  microphone and the camera are given, each by its own front permission (`microphone`, `camera`;
+  `devices::permission_of`) and only to the window of an enabled lapp that has it (`devices::decide`,
+  `Lapp::check_device`, read on every request — no stop, no reload); the screen, the place and the
+  notifications are denied to everybody, the launcher gets nothing. A refusal is only a warning of
+  the log: the user is not told of it. On Linux `open_lapp` enables `enable-media-stream` of
+  WebKitGTK for every lapp window (`webkit2gtk` is a dependency for that alone); on Android the
+  manifest declares `RECORD_AUDIO`, `MODIFY_AUDIO_SETTINGS` and `CAMERA`; on macOS
+  `crates/app/Info.plist` has `NSMicrophoneUsageDescription` and `NSCameraUsageDescription`.
+  A new device is a new front permission and a new arm of `devices::permission_of`.
 - `lapps/config/laplace.windows.json` — the windows as the user has left them (size, position,
   maximized, fullscreen), by window label; desktop only. `tauri-plugin-window-state` restores and
   follows them, `crates/app/src/windows.rs` adds what it does not do: the file is next to the user

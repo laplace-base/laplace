@@ -11,6 +11,10 @@ pub enum FrontPermission {
     LappsOutgoing,
     /// Opening links to external sites in the browser of the system.
     OpenLinks,
+    /// Recording sound in the window: `getUserMedia({ audio })`.
+    Microphone,
+    /// Recording video in the window: `getUserMedia({ video })`.
+    Camera,
 }
 
 impl FrontPermission {

@@ -52,6 +52,9 @@ wasmtime-wasi-http = { workspace = true }
 [target.'cfg(not(target_os = "android"))'.dependencies]
 tauri-plugin-window-state = { workspace = true }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+webkit2gtk = { workspace = true }
+
 [target.'cfg(target_os = "android")'.dependencies]
 android_logger = { workspace = true }
 jni = { workspace = true }

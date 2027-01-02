@@ -51,6 +51,8 @@
 "permissions.front.websocket" = "WebSocket to the hosts below"
 "permissions.front.lapps_outgoing" = "Requests to other lapps"
 "permissions.front.open_links" = "Open links in the browser"
+"permissions.front.microphone" = "Record from the microphone"
+"permissions.front.camera" = "Record from the camera"
 "permissions.back.file_read" = "Read its data directory"
 "permissions.back.file_write" = "Write its data directory"
 "permissions.back.http" = "HTTP to the hosts below"

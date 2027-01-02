@@ -437,9 +437,17 @@ impl LappsManager {
             updated
         };
 
-        // Opening links is the business of the host and the window: the backend knows nothing of it.
+        // Opening links, the microphone and the camera are the business of the host and the window:
+        // the backend knows nothing of them.
         let changes_back = |permission: &Option<Permission>| {
-            permission.is_some_and(|permission| permission != Permission::Front(FrontPermission::OpenLinks))
+            permission.is_some_and(|permission| {
+                !matches!(
+                    permission,
+                    Permission::Front(
+                        FrontPermission::OpenLinks | FrontPermission::Microphone | FrontPermission::Camera
+                    )
+                )
+            })
         };
         let stops = updated.enabled == Some(false)
             || changes_back(&updated.allow_permission)
