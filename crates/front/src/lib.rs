@@ -38,7 +38,6 @@ use wingy_hypertext_web::layout::dialog::{init_dialogs, listen_dialogs};
 use wingy_hypertext_web::layout::drawer::{init_drawers, listen_drawers};
 use wingy_hypertext_web::{init_page_element, listen_click_actions};
 
-use crate::i18n::LoadedLocales;
 use crate::nav::{PAGE_SELECTOR, Page};
 use crate::notifications::Kind;
 use crate::reply::Reply;
@@ -81,7 +80,7 @@ const LOCATION: &str = "_location";
 
 // The strings of the launcher: English built in, `crates/front/locales/en.toml`, and the other
 // languages loaded at run time (`i18n`).
-rust_i18n::i18n!("locales", fallback = "en", backend = LoadedLocales);
+rust_i18n::i18n!("locales", fallback = "en", backend = laplace_i18n::LoadedLocales);
 
 /// Loads the languages of the launcher and takes that of the platform, if the launcher has it: before
 /// the first render, which is otherwise in the fallback English.

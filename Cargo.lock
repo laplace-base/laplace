@@ -2939,6 +2939,7 @@ dependencies = [
  "jni",
  "laplace-common-api",
  "laplace-domain",
+ "laplace-i18n",
  "laplace-lar",
  "laplace-settings",
  "log",
@@ -3002,6 +3003,7 @@ dependencies = [
  "iconic",
  "js-sys",
  "laplace-front-api",
+ "laplace-i18n",
  "laplace-settings",
  "log",
  "rust-i18n",
@@ -3028,6 +3030,16 @@ dependencies = [
  "thiserror 2.0.27",
  "wasm-bindgen",
  "wasm-bindgen-futures",
+]
+
+[[package]]
+name = "laplace-i18n"
+version = "0.1.0"
+dependencies = [
+ "log",
+ "rust-i18n",
+ "thiserror 2.0.27",
+ "toml 1.2.3+spec-1.1.0",
 ]
 
 [[package]]

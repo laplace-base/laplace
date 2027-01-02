@@ -55,6 +55,7 @@ laplace-back-api = { path = "crates/back-api" }
 laplace-common-api = { path = "crates/common-api" }
 laplace-domain = { path = "crates/domain" }
 laplace-front-api = { path = "crates/front-api" }
+laplace-i18n = { path = "crates/i18n" }
 laplace-lar = { path = "crates/lar" }
 laplace-settings = { path = "crates/settings" }
 log = "0.4"

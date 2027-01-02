@@ -1,67 +1,31 @@
 //! The languages of the launcher besides its built-in English: TOML files of its frontend assets,
 //! `locales/<lang>.toml`, listed in `locales/index.toml`. They are loaded at run time, so a new
 //! language needs no rebuild: its file and its line in the index are enough. A key a file lacks
-//! falls back to English.
-
-use std::borrow::Cow;
-use std::collections::HashMap;
-use std::sync::OnceLock;
+//! falls back to English. The files are read and given to `t!` by `laplace-i18n`, as in the host;
+//! here they are only fetched.
 
 use const_format::concatcp;
-use laplace_settings::locale;
-use rust_i18n::SimpleBackend;
+use laplace_i18n::{INDEX_FILE, file_name, install, langs};
 use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::JsFuture;
 
 /// Where the files are, in the frontend assets of the launcher.
 const LOCALES_URL: &str = "/locales";
 
-type Messages = HashMap<Cow<'static, str>, Cow<'static, str>>;
-
-static LOCALES: OnceLock<SimpleBackend> = OnceLock::new();
-
-/// The loaded languages for `t!`, ahead of the built-in ones. The strings are handed out as copies:
-/// a reference cannot outlive the lock.
-#[derive(Default)]
-pub struct LoadedLocales;
-
-impl rust_i18n::Backend for LoadedLocales {
-    fn available_locales(&self) -> Vec<Cow<'_, str>> {
-        LOCALES.get().map(|it| it.available_locales()).unwrap_or_default()
-    }
-
-    fn translate(&self, locale: &str, key: &str) -> Option<Cow<'_, str>> {
-        LOCALES.get()?.translate(locale, key)
-    }
-
-    fn messages_for_locale(&self, locale: &str) -> Option<Vec<(Cow<'_, str>, Cow<'_, str>)>> {
-        LOCALES.get()?.messages_for_locale(locale)
-    }
-}
-
 /// Loads every language of the index; one that fails is left out, with a warning.
 pub async fn load() -> Result<(), String> {
-    let index = fetch_text(concatcp!(LOCALES_URL, "/", locale::INDEX_FILE))
+    let index = fetch_text(concatcp!(LOCALES_URL, "/", INDEX_FILE))
         .await
         .map_err(|err| format!("No languages besides English: {err}"))?;
-    let langs = locale::langs(&index)?;
 
-    let mut backend = SimpleBackend::new();
-    for lang in langs {
-        let messages: Messages = fetch_text(&format!("{LOCALES_URL}/{}", locale::file_name(&lang)))
-            .await
-            .and_then(|content| locale::parse(&content))
-            .map_err(|err| format!("The language '{lang}' is left out: {err}"))?
-            .into_iter()
-            .map(|(key, text)| (key.into(), text.into()))
-            .collect();
-
-        backend.add_translations(lang.into(), messages);
+    let mut files = Vec::new();
+    for lang in langs(&index)? {
+        match fetch_text(&format!("{LOCALES_URL}/{}", file_name(&lang))).await {
+            Ok(content) => files.push((lang, content)),
+            Err(err) => log::warn!("The language '{lang}' is left out: {err}"),
+        }
     }
-
-    LOCALES
-        .set(backend)
-        .map_err(|_| "The locales backend already loaded".into())
+    install(files).map_err(|err| err.to_string())
 }
 
 async fn fetch_text(url: &str) -> Result<String, String> {

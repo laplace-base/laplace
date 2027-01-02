@@ -3,41 +3,19 @@
 //! `crates/front/locales/en.toml`, the other languages are read from the files of the launcher among
 //! the frontend assets, `<frontend_assets_root>/laplace/locales/` — so a language the launcher has
 //! is one the host has too, without a rebuild. They are loaded once, at the start: a language added
-//! while the platform runs is there after a restart. A text a language lacks is English.
+//! while the platform runs is there after a restart. A text a language lacks is English. The files
+//! are read and given to `t!` by `laplace-i18n`, as in the launcher; here they are only found.
 //!
 //! The language is given to `t!` with every text (`locale = …`, [`crate::lang::Lang`]): the host
 //! keeps no current one of `rust-i18n`.
 
-use std::borrow::Cow;
+use std::fs;
 use std::path::Path;
-use std::sync::OnceLock;
 
 use laplace_domain::lapp::name::ReservedLappName;
-use laplace_settings::locale;
-use rust_i18n::SimpleBackend;
+use laplace_i18n::{INDEX_FILE, file_name, install, langs};
 
 use crate::lang::is_valid_lang;
-
-/// Set once, at the start, and only read afterwards: a text is given without a lock.
-static LOCALES: OnceLock<SimpleBackend> = OnceLock::new();
-
-/// The loaded languages for `t!`, ahead of the built-in English.
-#[derive(Default)]
-pub struct LoadedLocales;
-
-impl rust_i18n::Backend for LoadedLocales {
-    fn available_locales(&self) -> Vec<Cow<'_, str>> {
-        LOCALES.get().map(|it| it.available_locales()).unwrap_or_default()
-    }
-
-    fn translate(&self, locale: &str, key: &str) -> Option<Cow<'_, str>> {
-        LOCALES.get()?.translate(locale, key)
-    }
-
-    fn messages_for_locale(&self, locale: &str) -> Option<Vec<(Cow<'_, str>, Cow<'_, str>)>> {
-        LOCALES.get()?.messages_for_locale(locale)
-    }
-}
 
 /// Loads the languages of the launcher in `assets_root`: once, at the start of the platform. A
 /// language added or changed while the platform runs is there after a restart. A language that
@@ -46,36 +24,31 @@ pub fn load(assets_root: &Path) {
     let dir = assets_root.join(ReservedLappName::LAUNCHER).join("locales");
     let read = |name: &str| {
         let path = dir.join(name);
-        std::fs::read_to_string(&path).map_err(|err| format!("'{}': {err}", path.display()))
+        fs::read_to_string(&path).map_err(|err| format!("'{}': {err}", path.display()))
     };
 
-    let langs = match read(locale::INDEX_FILE).and_then(|index| locale::langs(&index)) {
-        Ok(langs) => langs,
+    let listed = match read(INDEX_FILE).and_then(|index| langs(&index)) {
+        Ok(listed) => listed,
         Err(err) => {
             log::warn!("The host has no languages besides English: {err}");
             Vec::new()
         },
     };
 
-    let mut backend = SimpleBackend::new();
-    for lang in langs {
+    let mut files = Vec::new();
+    for lang in listed {
+        // The name of a language is a part of the path of its file.
         if !is_valid_lang(&lang) {
             log::warn!("'{lang}' is not a language: left out");
             continue;
         }
-        match read(&locale::file_name(&lang)).and_then(|content| locale::parse(&content)) {
-            Ok(messages) => backend.add_translations(
-                lang.into(),
-                messages
-                    .into_iter()
-                    .map(|(key, text)| (key.into(), text.into()))
-                    .collect(),
-            ),
+        match read(&file_name(&lang)) {
+            Ok(content) => files.push((lang, content)),
             Err(err) => log::warn!("The language '{lang}' is left out: {err}"),
         }
     }
-    if LOCALES.set(backend).is_err() {
-        log::warn!("The languages of the host are already loaded");
+    if let Err(err) = install(files) {
+        log::warn!("{err}");
     }
 }
 
@@ -140,7 +113,7 @@ mod tests {
 
         let crate_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
         let english = fs::read_to_string(crate_dir.join("../front/locales/en.toml")).unwrap();
-        let keys = locale::parse(&english).unwrap();
+        let keys = laplace_i18n::parse(&english).unwrap();
         let mut files = Vec::new();
         sources(&crate_dir.join("src"), &mut files);
 

@@ -30,7 +30,11 @@ pub mod windows;
 
 // The strings of the host are those of the launcher: English built in, and the other languages
 // loaded at run time (`i18n`).
-rust_i18n::i18n!("../front/locales", fallback = "en", backend = i18n::LoadedLocales);
+rust_i18n::i18n!(
+    "../front/locales",
+    fallback = "en",
+    backend = laplace_i18n::LoadedLocales
+);
 
 pub struct State {
     pub lang: Lang,

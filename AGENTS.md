@@ -29,6 +29,7 @@ lapp's `handler.handle`. The Tauri window *label* is the lapp name — that is h
 | `crates/lar` | `laplace-lar` | The lapp archive `.lar` (`docs/lar.md`): reading with checks and limits, ed25519 signing and verifying, unpacking; the `lar` binary (feature `cli`, which alone needs `clap`) makes a key, packs a deployed lapp (`cargo make -e APP_NAME=<name> lar`, key from `LAR_KEY`) and verifies an archive |
 
 Installing lapps: `crates/app/src/lapps/install.rs` (`inspect_lar`/`install_lar`, directory replacement through `.<name>.tmp` → `.new` → `<name>` with `.prev`, `recover` at startup), launcher dialog in `crates/front/src/add.rs`; removal (`removal_info`/`remove_lapp` in the same host module, dialog in `crates/front/src/remove.rs`) deletes the default data directory only on the user's explicit mark and never a data directory outside of it; what the window of a removed lapp left in the webview profile is cleaned by a host-served page at its origin (`crates/app/src/lapps/webdata.rs`, `crates/app/assets/clean/`), on the user's choice; the registry is `papaya::HashMap<String, Arc<LappEntry>>`, read through `LappsManager::entry`, which clones the `Arc<LappEntry>` out — no guard of the map is handed out. The vendored wingy styles in `webassets/vendor/wingy/style` are a copy of `webassets/style` of the wingy revision in `Cargo.lock` — update them together.
+| `crates/i18n` | `laplace-i18n` | The languages loaded at run time, shared by the launcher and the host: parsing of `<lang>.toml` and `index.toml`, the `rust-i18n` backend `LoadedLocales` over a `OnceLock` and `install`, which sets the languages once |
 | `crates/common-api` | `laplace-common-api` | Serde-able `http::{Request,Response,Header}` shared by host and front |
 | `crates/front-api` | `laplace-front-api` | wasm-side bindings to `window.__TAURI__.core.invoke` |
 | `crates/back-api` | `laplace-back-api` | SDK of lapp backs: `wit_bindgen::generate!` bindings, trait `Lapp` + `export!`, WIT ↔ `http` conversion, `Router` |
@@ -321,7 +322,7 @@ need its own way to unpack the bundle.
   languages loaded from the deployed launcher locales once, at startup (a `OnceLock`, as in the
   front: no lock to give a text, a new language needs a restart); pass the
   language to `t!` explicitly (`locale = &state.lang.get()`), add a host string to the launcher
-  locale files. Both halves parse the files with `laplace_settings::locale` (feature `locale`).
+  locale files. What both halves share is `laplace-i18n`; each only gets the files its own way.
 - `lapps/config/laplace.windows.json` — the windows as the user has left them (size, position,
   maximized, fullscreen), by window label; desktop only. `tauri-plugin-window-state` restores and
   follows them, `crates/app/src/windows.rs` adds what it does not do: the file is next to the user

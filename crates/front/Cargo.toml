@@ -18,6 +18,7 @@ hypertext = { workspace = true }
 iconic = { workspace = true }
 js-sys = { workspace = true }
 laplace-front-api = { workspace = true }
+laplace-i18n = { workspace = true }
 laplace-settings = { workspace = true }
 log = { workspace = true }
 rust-i18n = { workspace = true }
